@@ -3,7 +3,7 @@ import { useAuth } from '../context/AuthContext';
 import { useToast } from './Toast';
 import { StorageService } from '../lib/storage';
 import { Exam, BookletType, BookletAnswerKey, PenaltyOption, PenaltyMode, ExamSubjectSection } from '../types';
-import { parseAnswerKeyInput } from '../lib/omrEngine';
+import { parseAnswerKeyInput, analyzeAnswerKeySheetImage } from '../lib/omrEngine';
 import { X, Check, Upload, FileText, Plus, AlertCircle, Layers, Trash2 } from 'lucide-react';
 
 interface ExamCreatorModalProps {
@@ -75,29 +75,53 @@ export const ExamCreatorModal: React.FC<ExamCreatorModalProps> = ({
   const [inputMethod, setInputMethod] = useState<'grid' | 'text' | 'upload'>('grid');
   const [quickTextInput, setQuickTextInput] = useState('');
 
+  const STANDARD_BRANCHES = [
+    'Matematik',
+    'Türkçe',
+    'Fen Bilimleri',
+    'Sosyal Bilgiler',
+    'T.C. İnkılap Tarihi',
+    'İngilizce',
+    'Din Kültürü',
+    'Fizik',
+    'Kimya',
+    'Biyoloji',
+    'Tarih',
+    'Coğrafya',
+    'Edebiyat',
+  ];
+
+  const multiSubjectBranchOptions = Array.from(
+    new Set([...availableBranches, ...STANDARD_BRANCHES])
+  );
+
   // Multi-subject sections state
   const [isMultiSubject, setIsMultiSubject] = useState(false);
-  const [sections, setSections] = useState<{ id: string; name: string; questionCount: number }[]>([
-    { id: 'sec_1', name: availableBranches[0] || 'Matematik', questionCount: 20 },
-    { id: 'sec_2', name: availableBranches[1] || 'Fen Bilimleri', questionCount: 20 },
-  ]);
-  const [newSecName, setNewSecName] = useState(availableBranches[2] || 'Türkçe');
+  const [sections, setSections] = useState<{ id: string; name: string; questionCount: number }[]>(() => {
+    const firstBranch = availableBranches[0] || 'Matematik';
+    const secondBranch = availableBranches[1] || (firstBranch === 'Fen Bilimleri' ? 'Matematik' : 'Fen Bilimleri');
+    return [
+      { id: 'sec_1', name: firstBranch, questionCount: 20 },
+      { id: 'sec_2', name: secondBranch, questionCount: 20 },
+    ];
+  });
+  const [newSecName, setNewSecName] = useState<string>(availableBranches[0] || 'Matematik');
   const [newSecCount, setNewSecCount] = useState(15);
   const [showAddSectionRow, setShowAddSectionRow] = useState(false);
+  const [isAnalyzingAnswerKey, setIsAnalyzingAnswerKey] = useState(false);
+
+  React.useEffect(() => {
+    if (availableBranches.length > 0 && !availableBranches.includes(subject)) {
+      setSubject(availableBranches[0]);
+    }
+    if (multiSubjectBranchOptions.length > 0 && !multiSubjectBranchOptions.includes(newSecName)) {
+      setNewSecName(multiSubjectBranchOptions[0]);
+    }
+  }, [availableBranches]);
 
   const [bookletAnswers, setBookletAnswers] = useState<Record<BookletType, Record<number, string>>>({
-    A: {
-      1: 'A', 2: 'B', 3: 'C', 4: 'D', 5: 'A',
-      6: 'B', 7: 'C', 8: 'D', 9: 'A', 10: 'B',
-      11: 'C', 12: 'D', 13: 'A', 14: 'B', 15: 'C',
-      16: 'D', 17: 'A', 18: 'B', 19: 'C', 20: 'D',
-    },
-    B: {
-      1: 'B', 2: 'C', 3: 'D', 4: 'A', 5: 'B',
-      6: 'C', 7: 'D', 8: 'A', 9: 'B', 10: 'C',
-      11: 'D', 12: 'A', 13: 'B', 14: 'C', 15: 'D',
-      16: 'A', 17: 'B', 18: 'C', 19: 'D', 20: 'A',
-    },
+    A: {},
+    B: {},
     C: {},
     D: {},
   });
@@ -147,6 +171,9 @@ export const ExamCreatorModal: React.FC<ExamCreatorModalProps> = ({
     setAvailableBranches((prev) => (prev.includes(trimmed) ? prev : [...prev, trimmed]));
     setSubject(trimmed);
     setNewSecName(trimmed);
+    if (isMultiSubject) {
+      setShowAddSectionRow(true);
+    }
     setNewBranchInput('');
     setIsAddingNewBranch(false);
     showToast(`"${trimmed}" branşı başarıyla eklendi ve seçildi.`, 'success');
@@ -196,7 +223,7 @@ export const ExamCreatorModal: React.FC<ExamCreatorModalProps> = ({
 
   const handleApplyQuickText = () => {
     if (!quickTextInput.trim()) return;
-    const parsed = parseAnswerKeyInput(quickTextInput, questionCount);
+    const parsed = parseAnswerKeyInput(quickTextInput, totalQuestionsEffective);
     const count = Object.keys(parsed).length;
     if (count === 0) {
       showToast('Geçerli bir cevap anahtarı tespit edilemedi. Örnek: 1-A, 2-B, 3-D', 'error');
@@ -214,22 +241,53 @@ export const ExamCreatorModal: React.FC<ExamCreatorModalProps> = ({
     showToast(`Kitapçık ${activeBooklet} için ${count} soru cevabı uygulandı.`, 'success');
   };
 
-  const handleUploadAnswerKeyFile = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleUploadAnswerKeyFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
 
-    showToast('Optik cevap anahtarı taranıyor...', 'info');
-    setTimeout(() => {
-      const simulated: Record<number, string> = {};
-      for (let i = 1; i <= questionCount; i++) {
-        simulated[i] = options[Math.floor(Math.random() * options.length)];
+    if (!file.type.startsWith('image/')) {
+      showToast('Lütfen cevap anahtarı için geçerli bir görsel (JPG, PNG) seçiniz.', 'error');
+      return;
+    }
+
+    setIsAnalyzingAnswerKey(true);
+    showToast('Cevap anahtarı görseli analiz ediliyor...', 'info');
+
+    try {
+      const scanRes = await analyzeAnswerKeySheetImage(file, totalQuestionsEffective, optionCount);
+      const validAnswers: Record<number, string> = {};
+      Object.entries(scanRes.answers).forEach(([k, v]) => {
+        if (v) validAnswers[Number(k)] = v;
+      });
+      const detectedCount = Object.keys(validAnswers).length;
+
+      if (detectedCount === 0) {
+        showToast(
+          scanRes.warning ||
+            'Görselden cevap anahtarı okunamadı. Lütfen "İnteraktif Tuşlama" veya "Hızlı Metin Yapıştır" ile giriniz.',
+          'error'
+        );
+        return;
       }
+
       setBookletAnswers((prev) => ({
         ...prev,
-        [activeBooklet]: simulated,
+        [activeBooklet]: {
+          ...prev[activeBooklet],
+          ...validAnswers,
+        },
       }));
-      showToast(`Optik form başarıyla okundu! ${questionCount} sorunun cevapları aktarıldı.`, 'success');
-    }, 800);
+      setInputMethod('grid');
+      showToast(
+        `${detectedCount} sorunun cevabı okundu. Lütfen kaydetmeden önce şıkları kontrol ediniz.`,
+        detectedCount < totalQuestionsEffective ? 'info' : 'success'
+      );
+    } catch {
+      showToast('Cevap anahtarı görseli okunurken hata oluştu.', 'error');
+    } finally {
+      setIsAnalyzingAnswerKey(false);
+    }
   };
 
   const handleSubmit = (e: React.FormEvent) => {
@@ -248,9 +306,38 @@ export const ExamCreatorModal: React.FC<ExamCreatorModalProps> = ({
 
     const finalQCount = totalQuestionsEffective;
 
-    const currentA = bookletAnswers['A'] || {};
+    // Auto-apply quickTextInput if user typed answers in the text tab without clicking "Cevapları Uygula"
+    const mergedBookletAnswers: Record<BookletType, Record<number, string>> = {
+      ...bookletAnswers,
+      A: { ...(bookletAnswers.A || {}) },
+      B: { ...(bookletAnswers.B || {}) },
+    };
+
+    if (inputMethod === 'text' && quickTextInput.trim()) {
+      const parsed = parseAnswerKeyInput(quickTextInput, finalQCount);
+      if (Object.keys(parsed).length > 0) {
+        mergedBookletAnswers[activeBooklet] = {
+          ...mergedBookletAnswers[activeBooklet],
+          ...parsed,
+        };
+      }
+    }
+
+    const currentA = mergedBookletAnswers['A'] || {};
+    const missingA: number[] = [];
     for (let i = 1; i <= finalQCount; i++) {
-      if (!currentA[i]) currentA[i] = 'A';
+      if (!currentA[i]) missingA.push(i);
+    }
+
+    if (missingA.length > 0) {
+      const preview = missingA.slice(0, 6).join(', ') + (missingA.length > 6 ? '...' : '');
+      showToast(
+        `Kitapçık A cevap anahtarında ${missingA.length} soru boş görünüyor (Soru: ${preview}). Lütfen tüm soruların doğru şıkkını seçiniz.`,
+        'error'
+      );
+      setActiveBooklet('A');
+      setInputMethod('grid');
+      return;
     }
 
     const bookletsData: BookletAnswerKey[] = [
@@ -258,9 +345,20 @@ export const ExamCreatorModal: React.FC<ExamCreatorModalProps> = ({
     ];
 
     if (enableMultipleBooklets) {
-      const currentB = bookletAnswers['B'] || {};
+      const currentB = mergedBookletAnswers['B'] || {};
+      const missingB: number[] = [];
       for (let i = 1; i <= finalQCount; i++) {
-        if (!currentB[i]) currentB[i] = currentA[i];
+        if (!currentB[i]) missingB.push(i);
+      }
+      if (missingB.length > 0) {
+        const preview = missingB.slice(0, 6).join(', ') + (missingB.length > 6 ? '...' : '');
+        showToast(
+          `Kitapçık B cevap anahtarında ${missingB.length} soru boş görünüyor (Soru: ${preview}). Lütfen Kitapçık B cevaplarını da giriniz.`,
+          'error'
+        );
+        setActiveBooklet('B');
+        setInputMethod('grid');
+        return;
       }
       bookletsData.push({ booklet: 'B', answers: currentB });
     }
@@ -526,7 +624,7 @@ export const ExamCreatorModal: React.FC<ExamCreatorModalProps> = ({
                         onChange={(e) => setNewSecName(e.target.value)}
                         className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg bg-white font-medium"
                       >
-                        {availableBranches.map((br) => (
+                        {multiSubjectBranchOptions.map((br) => (
                           <option key={br} value={br}>{br}</option>
                         ))}
                       </select>
@@ -949,11 +1047,28 @@ export const ExamCreatorModal: React.FC<ExamCreatorModalProps> = ({
           <div>
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-3">
               <div>
-                <h4 className="text-sm font-bold text-slate-900 flex items-center gap-2">
-                  Cevap Anahtarı Tanımlama
+                <h4 className="text-sm font-bold text-slate-900 flex flex-wrap items-center gap-2">
+                  <span>Cevap Anahtarı Tanımlama</span>
                   <span className="text-[11px] font-normal text-slate-500">
                     (Kitapçık: {activeBooklet})
                   </span>
+                  {(() => {
+                    const filledCount = Array.from({ length: totalQuestionsEffective }).filter(
+                      (_, i) => Boolean(bookletAnswers[activeBooklet]?.[i + 1])
+                    ).length;
+                    const isComplete = filledCount === totalQuestionsEffective;
+                    return (
+                      <span
+                        className={`text-[11px] font-bold px-2 py-0.5 rounded ${
+                          isComplete
+                            ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                            : 'bg-amber-50 text-amber-800 border border-amber-200'
+                        }`}
+                      >
+                        {filledCount}/{totalQuestionsEffective} Soru Girildi
+                      </span>
+                    );
+                  })()}
                 </h4>
               </div>
 
@@ -1166,19 +1281,23 @@ export const ExamCreatorModal: React.FC<ExamCreatorModalProps> = ({
 
             {/* YÖNTEM 3: OPTİK FORMDAN OKUMA */}
             {inputMethod === 'upload' && (
-              <div className="p-6 bg-slate-50 border-2 border-dashed border-slate-300 rounded-lg text-center">
-                <Upload className="w-8 h-8 text-indigo-500 mx-auto mb-2" />
-                <h5 className="text-xs font-bold text-slate-800 mb-1">
+              <div className="p-6 bg-slate-50 border-2 border-dashed border-slate-300 rounded-lg text-center space-y-2">
+                <Upload className="w-8 h-8 text-indigo-500 mx-auto" />
+                <h5 className="text-xs font-bold text-slate-800">
                   Cevap Anahtarı Olarak Optik Form Fotoğrafı Yükle
                 </h5>
+                <p className="text-[11px] text-slate-500 max-w-md mx-auto">
+                  Görseldeki işaretli şıklar okunarak yukarıdaki cevap tablosuna aktarılır; kaydetmeden önce her soruyu kontrol edebilirsiniz.
+                </p>
                 <label className="inline-flex items-center gap-2 px-4 py-2 bg-white border border-slate-300 hover:bg-slate-50 text-slate-700 rounded-lg text-xs font-semibold cursor-pointer shadow-xs transition-colors mt-2">
                   <input
                     type="file"
-                    accept="image/*,.pdf"
+                    accept="image/*"
+                    disabled={isAnalyzingAnswerKey}
                     onChange={handleUploadAnswerKeyFile}
                     className="hidden"
                   />
-                  <span>Optik Form Dosyası Seç (JPG, PNG)</span>
+                  <span>{isAnalyzingAnswerKey ? 'Okunuyor...' : 'Optik Form Fotoğrafı Seç (JPG, PNG)'}</span>
                 </label>
               </div>
             )}

@@ -1,16 +1,12 @@
-import React, { useState } from 'react';
-import { Exam, StudentResult, ItemAnalysisData, ExamSubjectSection } from '../types';
+import React, { useState, useEffect } from 'react';
+import { Exam, StudentResult, BookletAnswerKey } from '../types';
 import { StorageService } from '../lib/storage';
-import { computeItemAnalysis, getStudentSectionStats, SectionStudentStats } from '../lib/omrEngine';
+import { computeItemAnalysis, evaluateStudentPaper, getStudentSectionStats } from '../lib/omrEngine';
 import { useToast } from './Toast';
 import {
   Camera,
-  Download,
   Users,
-  Award,
   BarChart3,
-  CheckCircle2,
-  AlertCircle,
   Search,
   Eye,
   Printer,
@@ -18,6 +14,9 @@ import {
   ArrowUpDown,
   BookOpen,
   Layers,
+  Edit3,
+  Save,
+  X,
 } from 'lucide-react';
 
 interface ExamDetailViewProps {
@@ -43,6 +42,15 @@ export const ExamDetailView: React.FC<ExamDetailViewProps> = ({
   const [sortField, setSortField] = useState<'score' | 'name' | 'number'>('score');
   const [sortAsc, setSortAsc] = useState(false);
   const [selectedSectionId, setSelectedSectionId] = useState<string>('all');
+  const [isEditingKeys, setIsEditingKeys] = useState(false);
+  const [draftBooklets, setDraftBooklets] = useState<BookletAnswerKey[]>(() =>
+    exam.booklets.map((b) => ({ booklet: b.booklet, answers: { ...b.answers } }))
+  );
+
+  useEffect(() => {
+    setDraftBooklets(exam.booklets.map((b) => ({ booklet: b.booklet, answers: { ...b.answers } })));
+    setIsEditingKeys(false);
+  }, [exam.id]);
 
   const results = StorageService.getResultsForExam(exam.id);
   const itemAnalysis = computeItemAnalysis(exam, results);
@@ -183,6 +191,186 @@ export const ExamDetailView: React.FC<ExamDetailViewProps> = ({
     showToast('Öğrenci sonuçları ders bazlı olarak Excel / CSV indirildi.', 'success');
   };
 
+  // Update draft answer key during editing
+  const handleDraftAnswerChange = (bookletCode: string, qNum: number, opt: string) => {
+    setDraftBooklets((prev) =>
+      prev.map((b) =>
+        b.booklet === bookletCode
+          ? { ...b, answers: { ...b.answers, [qNum]: opt } }
+          : b
+      )
+    );
+  };
+
+  // Save edited answer keys & retroactively re-grade all scanned papers
+  const handleSaveKeysAndRegrade = () => {
+    const updatedExam: Exam = {
+      ...exam,
+      booklets: draftBooklets.map((b) => ({ booklet: b.booklet, answers: { ...b.answers } })),
+    };
+    StorageService.saveExam(updatedExam);
+
+    const existingResults = StorageService.getResultsForExam(exam.id);
+    existingResults.forEach((res) => {
+      const reEvaluated = evaluateStudentPaper(
+        updatedExam,
+        res.studentNumber,
+        res.studentName,
+        res.booklet,
+        res.answers,
+        res.imageUrl,
+        res.confidenceScore,
+        res.school
+      );
+      reEvaluated.id = res.id;
+      reEvaluated.scannedAt = res.scannedAt;
+      StorageService.saveResult(reEvaluated);
+    });
+
+    setIsEditingKeys(false);
+    onRefreshExam();
+    showToast(
+      existingResults.length > 0
+        ? `Cevap anahtarı güncellendi ve ${existingResults.length} öğrenci kağıdı yeniden puanlandı!`
+        : 'Cevap anahtarı başarıyla güncellendi.',
+      'success'
+    );
+  };
+
+  // Printable A4 Class Summary & Score Report
+  const handlePrintClassReport = () => {
+    if (filteredResults.length === 0) {
+      showToast('Rapor yazdırılacak öğrenci sonucu bulunmuyor.', 'info');
+      return;
+    }
+
+    const escHtml = (val: any) =>
+      String(val ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;');
+
+    const tableRowsHtml = filteredResults
+      .map((r, idx) => {
+        const secStat = activeSection ? getStudentSectionStats(exam, r, activeSection) : null;
+        const corr = secStat ? secStat.correctCount : r.correctCount;
+        const wrong = secStat ? secStat.wrongCount : r.wrongCount;
+        const blank = secStat ? secStat.blankCount : r.blankCount;
+        const net = secStat ? secStat.netScore : r.netScore;
+        const score = secStat ? secStat.totalScore : r.totalScore;
+        return `
+          <tr>
+            <td style="text-align:center;">${idx + 1}</td>
+            <td>${escHtml(r.studentNumber)}</td>
+            <td style="font-weight:600;">${escHtml(r.studentName)}</td>
+            <td style="text-align:center;">${escHtml(r.booklet)}</td>
+            <td style="text-align:center;color:#059669;font-weight:700;">${corr}</td>
+            <td style="text-align:center;color:#dc2626;font-weight:700;">${wrong}</td>
+            <td style="text-align:center;color:#64748b;">${blank}</td>
+            <td style="text-align:center;font-weight:700;">${net}</td>
+            <td style="text-align:right;font-weight:800;">${score}</td>
+          </tr>
+        `;
+      })
+      .join('');
+
+    const hardestQuestions = [...itemAnalysis]
+      .sort((a, b) => a.successRate - b.successRate)
+      .slice(0, 5)
+      .map(
+        (q) =>
+          `<li>Soru ${q.questionNumber} (${escHtml(q.subjectName)} · Doğru: <strong>${escHtml(q.correctAnswer)}</strong>): %${q.successRate} başarı (${q.correctCount}D / ${q.wrongCount}Y / ${q.blankCount}B)${
+            q.mostCommonDistractor ? ` · Çeldirici: <strong>${escHtml(q.mostCommonDistractor)}</strong>` : ''
+          }</li>`
+      )
+      .join('');
+
+    try {
+      const printIframe = document.createElement('iframe');
+      printIframe.style.position = 'fixed';
+      printIframe.style.right = '0';
+      printIframe.style.bottom = '0';
+      printIframe.style.width = '0';
+      printIframe.style.height = '0';
+      printIframe.style.border = '0';
+      document.body.appendChild(printIframe);
+
+      const doc = printIframe.contentWindow?.document;
+      if (doc) {
+        doc.open();
+        doc.write(`<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>${escHtml(exam.title)} - Sınıf Raporu</title>
+  <style>
+    @page { size: A4 portrait; margin: 12mm; }
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; color: #0f172a; margin: 0; font-size: 12px; }
+    h1 { font-size: 18px; margin: 0 0 4px; }
+    .meta { color: #475569; font-size: 11px; margin-bottom: 14px; }
+    .kpis { display: grid; grid-template-columns: repeat(5, 1fr); gap: 8px; margin-bottom: 16px; }
+    .kpi { border: 1px solid #cbd5e1; border-radius: 6px; padding: 8px; text-align: center; background: #f8fafc; }
+    .kpi-label { font-size: 10px; color: #64748b; display: block; }
+    .kpi-val { font-size: 15px; font-weight: 800; color: #0f172a; }
+    table { width: 100%; border-collapse: collapse; margin-bottom: 16px; }
+    th, td { border: 1px solid #cbd5e1; padding: 6px 8px; font-size: 11px; }
+    th { background: #f1f5f9; font-weight: 700; text-align: left; }
+    .box { border: 1px solid #cbd5e1; border-radius: 6px; padding: 10px 12px; background: #f8fafc; }
+    .box h3 { margin: 0 0 6px; font-size: 12px; }
+    .box ul { margin: 0; padding-left: 18px; line-height: 1.6; }
+  </style>
+</head>
+<body>
+  <h1>${escHtml(exam.title)} — Sınıf Değerlendirme Raporu</h1>
+  <div class="meta">
+    ${escHtml(exam.school || '')} · ${escHtml(activeSection ? activeSection.name : exam.subject)} · ${escHtml(exam.gradeLevel)} · ${exam.questionCount} Soru · Tarih: ${new Date().toLocaleDateString('tr-TR')}
+  </div>
+  <div class="kpis">
+    <div class="kpi"><span class="kpi-label">Öğrenci Sayısı</span><span class="kpi-val">${paperCount}</span></div>
+    <div class="kpi"><span class="kpi-label">Sınıf Ortalaması</span><span class="kpi-val">${avgScore}</span></div>
+    <div class="kpi"><span class="kpi-label">Ortalama Net</span><span class="kpi-val">${avgNet}</span></div>
+    <div class="kpi"><span class="kpi-label">En Yüksek / Düşük</span><span class="kpi-val">${maxScore} / ${minScore}</span></div>
+    <div class="kpi"><span class="kpi-label">Başarı Oranı</span><span class="kpi-val">%${passRate}</span></div>
+  </div>
+  <table>
+    <thead>
+      <tr>
+        <th style="text-align:center;width:40px;">Sıra</th>
+        <th>Öğrenci No</th>
+        <th>Adı Soyadı</th>
+        <th style="text-align:center;">Kitapçık</th>
+        <th style="text-align:center;">Doğru</th>
+        <th style="text-align:center;">Yanlış</th>
+        <th style="text-align:center;">Boş</th>
+        <th style="text-align:center;">Net</th>
+        <th style="text-align:right;">Puan</th>
+      </tr>
+    </thead>
+    <tbody>${tableRowsHtml}</tbody>
+  </table>
+  <div class="box">
+    <h3>Dikkat Çeken Sorular (En Düşük Başarı Oranına Göre)</h3>
+    <ul>${hardestQuestions}</ul>
+  </div>
+</body>
+</html>`);
+        doc.close();
+        setTimeout(() => {
+          printIframe.contentWindow?.focus();
+          printIframe.contentWindow?.print();
+          setTimeout(() => {
+            if (document.body.contains(printIframe)) {
+              document.body.removeChild(printIframe);
+            }
+          }, 3000);
+        }, 350);
+        showToast('Sınıf raporu yazdırma penceresi açıldı.', 'info');
+      }
+    } catch {
+      window.print();
+    }
+  };
+
   return (
     <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 py-5 sm:py-8 space-y-5 sm:space-y-6">
       {/* Top Breadcrumb & Actions Bar */}
@@ -226,6 +414,14 @@ export const ExamDetailView: React.FC<ExamDetailViewProps> = ({
 
         {/* Action buttons */}
         <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 sm:gap-3 shrink-0">
+          <button
+            onClick={handlePrintClassReport}
+            className="w-full sm:w-auto px-3.5 py-2.5 border border-slate-300 hover:bg-slate-50 text-slate-700 font-medium text-xs rounded-lg transition-colors flex items-center justify-center gap-1.5 shadow-xs min-h-[42px] cursor-pointer"
+          >
+            <Printer className="w-4 h-4 text-indigo-600" />
+            <span>Sınıf Raporu Yazdır / PDF</span>
+          </button>
+
           <button
             onClick={handleExportCSV}
             className="w-full sm:w-auto px-3.5 py-2.5 border border-slate-300 hover:bg-slate-50 text-slate-700 font-medium text-xs rounded-lg transition-colors flex items-center justify-center gap-1.5 shadow-xs min-h-[42px] cursor-pointer"
@@ -805,86 +1001,160 @@ export const ExamDetailView: React.FC<ExamDetailViewProps> = ({
           </div>
         )}
 
-        {/* TAB 3: CEVAP ANAHTARI GÖRÜNTÜLEME */}
+        {/* TAB 3: CEVAP ANAHTARI GÖRÜNTÜLEME & DÜZENLEME */}
         {activeTab === 'keys' && (
           <div className="p-4 sm:p-6 space-y-6">
-            <div className="flex items-center justify-between pb-3 border-b border-slate-100">
+            <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-100">
               <div>
                 <h3 className="font-bold text-slate-900 text-sm">Tanımlı Cevap Anahtarları</h3>
                 <p className="text-xs text-slate-500">
-                  Bu sınavda kullanılan kitapçıklar ve doğru şık eşleşmeleri.
+                  {isEditingKeys
+                    ? 'Hatalı şıkları düzeltip kaydettiğinizde mevcut tüm öğrenci kağıtları otomatik olarak yeniden puanlanır.'
+                    : 'Bu sınavda kullanılan kitapçıklar ve doğru şık eşleşmeleri.'}
                 </p>
+              </div>
+
+              <div className="flex items-center gap-2">
+                {isEditingKeys ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDraftBooklets(exam.booklets.map((b) => ({ booklet: b.booklet, answers: { ...b.answers } })));
+                        setIsEditingKeys(false);
+                      }}
+                      className="px-3 py-1.5 border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold rounded-lg flex items-center gap-1 cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                      <span>İptal</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleSaveKeysAndRegrade}
+                      className="px-4 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-lg flex items-center gap-1.5 shadow-xs cursor-pointer"
+                    >
+                      <Save className="w-3.5 h-3.5" />
+                      <span>Kaydet ve Kağıtları Yeniden Puanla</span>
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDraftBooklets(exam.booklets.map((b) => ({ booklet: b.booklet, answers: { ...b.answers } })));
+                      setIsEditingKeys(true);
+                    }}
+                    className="px-3.5 py-1.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 text-xs font-bold rounded-lg flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Edit3 className="w-3.5 h-3.5" />
+                    <span>Cevap Anahtarını Düzenle</span>
+                  </button>
+                )}
               </div>
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-              {exam.booklets.map((bObj) => (
-                <div key={bObj.booklet} className="border border-slate-200 rounded-lg p-4 bg-slate-50/50">
-                  <div className="flex items-center justify-between mb-3 pb-2 border-b border-slate-200">
-                    <span className="font-bold text-slate-900 text-sm">
-                      Kitapçık {bObj.booklet}
-                    </span>
-                    <span className="text-xs text-indigo-700 font-semibold font-mono">
-                      {exam.questionCount} Soru
-                    </span>
-                  </div>
+              {(isEditingKeys ? draftBooklets : exam.booklets).map((bObj) => {
+                const keyOptions = exam.optionCount === 5 ? ['A', 'B', 'C', 'D', 'E'] : ['A', 'B', 'C', 'D'];
+                return (
+                  <div key={bObj.booklet} className="border border-slate-200 rounded-lg p-4 bg-slate-50/50">
+                    <div className="flex items-center justify-between mb-3 pb-2 border-b border-slate-200">
+                      <span className="font-bold text-slate-900 text-sm">
+                        Kitapçık {bObj.booklet}
+                      </span>
+                      <span className="text-xs text-indigo-700 font-semibold font-mono">
+                        {exam.questionCount} Soru
+                      </span>
+                    </div>
 
-                  {hasSections && exam.sections ? (
-                    <div className="space-y-4 max-h-80 overflow-y-auto">
-                      {exam.sections.map((sec, sIdx) => (
-                        <div key={sec.id} className="p-2.5 bg-white rounded border border-slate-200">
-                          <div className="font-bold text-xs text-slate-800 pb-1 mb-2 border-b border-slate-100 flex items-center justify-between">
-                            <span className="flex items-center gap-1.5">
-                              <span className="w-4 h-4 rounded-full bg-indigo-100 text-indigo-700 flex items-center justify-center text-[10px]">
-                                {sIdx + 1}
+                    {isEditingKeys ? (
+                      <div className="space-y-1.5 max-h-96 overflow-y-auto pr-1">
+                        {Array.from({ length: exam.questionCount }).map((_, i) => {
+                          const qNum = i + 1;
+                          const curAns = bObj.answers[qNum] || '';
+                          return (
+                            <div
+                              key={qNum}
+                              className="flex items-center justify-between bg-white px-3 py-1.5 rounded border border-slate-200 text-xs"
+                            >
+                              <span className="font-mono font-bold text-slate-700">Soru {qNum}</span>
+                              <div className="flex items-center gap-1.5">
+                                {keyOptions.map((opt) => (
+                                  <button
+                                    key={opt}
+                                    type="button"
+                                    onClick={() => handleDraftAnswerChange(bObj.booklet, qNum, opt)}
+                                    className={`w-6 h-6 rounded-full border text-[11px] font-bold transition-colors cursor-pointer ${
+                                      curAns === opt
+                                        ? 'bg-indigo-600 border-indigo-600 text-white'
+                                        : 'bg-white border-slate-300 text-slate-600 hover:bg-slate-100'
+                                    }`}
+                                  >
+                                    {opt}
+                                  </button>
+                                ))}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    ) : hasSections && exam.sections ? (
+                      <div className="space-y-4 max-h-80 overflow-y-auto">
+                        {exam.sections.map((sec, sIdx) => (
+                          <div key={sec.id} className="p-2.5 bg-white rounded border border-slate-200">
+                            <div className="font-bold text-xs text-slate-800 pb-1 mb-2 border-b border-slate-100 flex items-center justify-between">
+                              <span className="flex items-center gap-1.5">
+                                <span className="w-4 h-4 rounded-full bg-indigo-100 text-indigo-700 flex items-center justify-center text-[10px]">
+                                  {sIdx + 1}
+                                </span>
+                                {sec.name}
                               </span>
-                              {sec.name}
-                            </span>
-                            <span className="text-[10px] font-mono text-slate-500">
-                              {sec.questionCount} Soru (1 - {sec.questionCount})
-                            </span>
+                              <span className="text-[10px] font-mono text-slate-500">
+                                {sec.questionCount} Soru (1 - {sec.questionCount})
+                              </span>
+                            </div>
+                            <div className="grid grid-cols-5 sm:grid-cols-10 gap-1.5">
+                              {Array.from({ length: sec.questionCount }).map((_, rIdx) => {
+                                const qNum = sec.questionStart + rIdx;
+                                const inSec = rIdx + 1;
+                                const ans = bObj.answers[qNum] || '-';
+                                return (
+                                  <div
+                                    key={qNum}
+                                    className="bg-slate-50 p-1.5 rounded text-center border border-slate-200 font-mono"
+                                    title={`${sec.name} ${inSec}. Soru`}
+                                  >
+                                    <span className="text-[9px] text-slate-400 block font-sans">
+                                      S{inSec}
+                                    </span>
+                                    <span className="font-bold text-xs text-indigo-700">{ans}</span>
+                                  </div>
+                                );
+                              })}
+                            </div>
                           </div>
-                          <div className="grid grid-cols-5 sm:grid-cols-10 gap-1.5">
-                            {Array.from({ length: sec.questionCount }).map((_, rIdx) => {
-                              const qNum = sec.questionStart + rIdx;
-                              const inSec = rIdx + 1;
-                              const ans = bObj.answers[qNum] || '-';
-                              return (
-                                <div
-                                  key={qNum}
-                                  className="bg-slate-50 p-1.5 rounded text-center border border-slate-200 font-mono"
-                                  title={`${sec.name} ${inSec}. Soru`}
-                                >
-                                  <span className="text-[9px] text-slate-400 block font-sans">
-                                    S{inSec}
-                                  </span>
-                                  <span className="font-bold text-xs text-indigo-700">{ans}</span>
-                                </div>
-                              );
-                            })}
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  ) : (
-                    <div className="grid grid-cols-5 gap-2 max-h-72 overflow-y-auto">
-                      {Array.from({ length: exam.questionCount }).map((_, i) => {
-                        const qNum = i + 1;
-                        const ans = bObj.answers[qNum] || '-';
-                        return (
-                          <div
-                            key={qNum}
-                            className="bg-white p-2 rounded border border-slate-200 text-center font-mono"
-                          >
-                            <span className="text-[10px] text-slate-400 block">S{qNum}</span>
-                            <span className="font-bold text-sm text-indigo-700">{ans}</span>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  )}
-                </div>
-              ))}
+                        ))}
+                      </div>
+                    ) : (
+                      <div className="grid grid-cols-5 gap-2 max-h-72 overflow-y-auto">
+                        {Array.from({ length: exam.questionCount }).map((_, i) => {
+                          const qNum = i + 1;
+                          const ans = bObj.answers[qNum] || '-';
+                          return (
+                            <div
+                              key={qNum}
+                              className="bg-white p-2 rounded border border-slate-200 text-center font-mono"
+                            >
+                              <span className="text-[10px] text-slate-400 block">S{qNum}</span>
+                              <span className="font-bold text-sm text-indigo-700">{ans}</span>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
             </div>
           </div>
         )}

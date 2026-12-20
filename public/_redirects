@@ -1,3 +1,4 @@
+/api/omr/analyze                    /.netlify/functions/omr-analyze              200!
 /api/auth/send-verification-email  /.netlify/functions/send-verification-email  200!
 /api/admin/smtp-config              /.netlify/functions/smtp-config              200!
 /api/admin/test-email               /.netlify/functions/test-email               200!

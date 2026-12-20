@@ -1,16 +1,22 @@
 import React, { useState, useRef } from 'react';
 import { Exam, StudentResult } from '../types';
-import { evaluateStudentPaper, analyzeOpticalSheetImageFast, generateSampleOpticalSheetImage } from '../lib/omrEngine';
+import {
+  evaluateStudentPaper,
+  analyzeOpticalSheetSmart,
+  compressImageFileToDataUrl,
+  generateSampleOpticalSheetImage,
+} from '../lib/omrEngine';
 import { StorageService } from '../lib/storage';
 import { useToast } from './Toast';
 import confetti from 'canvas-confetti';
-import { X, Upload, Camera, Sparkles, CheckCircle2, AlertCircle, FileCheck, RefreshCw, Zap } from 'lucide-react';
+import { X, Upload, Camera, Sparkles, AlertCircle, RefreshCw, Zap, Eye } from 'lucide-react';
 
 interface OMRScannerModalProps {
   isOpen: boolean;
   onClose: () => void;
   exam: Exam;
   onGradingComplete: () => void;
+  onInspectResult?: (result: StudentResult) => void;
 }
 
 interface ScanQueueItem {
@@ -18,8 +24,14 @@ interface ScanQueueItem {
   name: string;
   file?: File;
   previewUrl: string;
+  isDemo?: boolean;
+  demoNumber?: string;
+  demoName?: string;
   status: 'pending' | 'processing' | 'done' | 'error';
   result?: StudentResult;
+  analysisSource?: 'ai' | 'local-omr';
+  needsManualReview?: boolean;
+  warning?: string;
   errorMessage?: string;
 }
 
@@ -28,6 +40,7 @@ export const OMRScannerModal: React.FC<OMRScannerModalProps> = ({
   onClose,
   exam,
   onGradingComplete,
+  onInspectResult,
 }) => {
   const { showToast } = useToast();
 
@@ -64,21 +77,33 @@ export const OMRScannerModal: React.FC<OMRScannerModalProps> = ({
 
   if (!isOpen) return null;
 
-  // Handle file selection (single or batch)
-  const handleFilesSelected = (e: React.ChangeEvent<HTMLInputElement>) => {
+  // Handle file selection (single or batch) — compress to persistent JPEG data URL
+  const handleFilesSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = e.target.files;
     if (!files || files.length === 0) return;
+    const fileArray = Array.from(files);
+    e.target.value = '';
 
-    const newItems: ScanQueueItem[] = Array.from(files).map((file, idx) => ({
-      id: 'scan_' + Date.now() + '_' + idx,
-      name: file.name,
-      file,
-      previewUrl: URL.createObjectURL(file),
-      status: 'pending',
-    }));
+    try {
+      const newItems: ScanQueueItem[] = await Promise.all(
+        fileArray.map(async (file, idx) => {
+          const dataUrl = await compressImageFileToDataUrl(file, 1400, 0.84);
+          return {
+            id: 'scan_' + Date.now() + '_' + idx,
+            name: file.name,
+            file,
+            previewUrl: dataUrl,
+            isDemo: false,
+            status: 'pending',
+          };
+        })
+      );
 
-    setQueue((prev) => [...prev, ...newItems]);
-    showToast(`${newItems.length} adet optik form sıraya eklendi.`, 'info');
+      setQueue((prev) => [...prev, ...newItems]);
+      showToast(`${newItems.length} adet optik form sıraya eklendi.`, 'info');
+    } catch {
+      showToast('Seçilen görseller hazırlanırken bir hata oluştu.', 'error');
+    }
   };
 
   // Start Camera with robust fallback
@@ -213,6 +238,9 @@ export const OMRScannerModal: React.FC<OMRScannerModalProps> = ({
         id: 'scan_demo_' + Date.now() + '_' + idx,
         name: `Optik Form - ${stud.name} (${stud.num})`,
         previewUrl: dataUrl,
+        isDemo: true,
+        demoNumber: stud.num,
+        demoName: stud.name,
         status: 'pending',
       };
     });
@@ -221,7 +249,7 @@ export const OMRScannerModal: React.FC<OMRScannerModalProps> = ({
     showToast(`${newItems.length} adet demo öğrenci optik formu sıraya eklendi.`, 'success');
   };
 
-  // Ultra-Fast Progressive Parallel Evaluation
+  // Progressive Evaluation using AI Vision for real sheets and fiducial OMR for demo sheets
   const processAllPending = async () => {
     if (queue.length === 0) return;
     setIsProcessing(true);
@@ -233,24 +261,32 @@ export const OMRScannerModal: React.FC<OMRScannerModalProps> = ({
     }
 
     let successCount = 0;
+    let manualReviewCount = 0;
 
-    // Process each paper rapidly with immediate visual feedback per card
     for (const item of pendingItems) {
-      // Mark active
       setQueue((prev) =>
         prev.map((i) => (i.id === item.id ? { ...i, status: 'processing' } : i))
       );
 
       try {
-        const analyzed = await analyzeOpticalSheetImageFast(item.previewUrl, exam);
-        const studentNameMatch = item.name.includes('-')
-          ? item.name.split('-')[1]?.split('(')[0]?.trim()
-          : `Öğrenci #${analyzed.studentNumber}`;
+        const analyzed = await analyzeOpticalSheetSmart(item.previewUrl, exam, {
+          preferAi: !item.isDemo,
+        });
+
+        const resolvedNumber =
+          analyzed.studentNumber ||
+          item.demoNumber ||
+          'Okunamadı';
+
+        const resolvedName =
+          analyzed.studentName ||
+          item.demoName ||
+          (analyzed.studentNumber ? `Öğrenci #${analyzed.studentNumber}` : item.name.replace(/\.[^/.]+$/, ''));
 
         const evaluated = evaluateStudentPaper(
           exam,
-          analyzed.studentNumber,
-          studentNameMatch || `Öğrenci #${analyzed.studentNumber}`,
+          resolvedNumber,
+          resolvedName,
           analyzed.booklet,
           analyzed.answers,
           item.previewUrl,
@@ -260,14 +296,23 @@ export const OMRScannerModal: React.FC<OMRScannerModalProps> = ({
 
         StorageService.saveResult(evaluated);
         successCount++;
+        if (analyzed.needsManualReview) manualReviewCount++;
 
-        // Instantly update card in UI
         setQueue((prev) =>
           prev.map((i) =>
-            i.id === item.id ? { ...i, status: 'done', result: evaluated } : i
+            i.id === item.id
+              ? {
+                  ...i,
+                  status: 'done',
+                  result: evaluated,
+                  analysisSource: analyzed.analysisSource,
+                  needsManualReview: analyzed.needsManualReview,
+                  warning: analyzed.warning,
+                }
+              : i
           )
         );
-      } catch (err: any) {
+      } catch {
         setQueue((prev) =>
           prev.map((i) =>
             i.id === item.id ? { ...i, status: 'error', errorMessage: 'Optik form okunamadı.' } : i
@@ -275,24 +320,31 @@ export const OMRScannerModal: React.FC<OMRScannerModalProps> = ({
         );
       }
 
-      // 30ms brief yield so the browser renders the green badge smoothly
       await new Promise((res) => setTimeout(res, 30));
     }
 
     setIsProcessing(false);
 
-    // Confetti celebration
-    try {
-      confetti({
-        particleCount: 70,
-        spread: 60,
-        origin: { y: 0.6 },
-      });
-    } catch (e) {
-      // ignore
+    if (successCount > 0 && manualReviewCount === 0) {
+      try {
+        confetti({
+          particleCount: 70,
+          spread: 60,
+          origin: { y: 0.6 },
+        });
+      } catch {
+        // ignore
+      }
     }
 
-    showToast(`${successCount} adet öğrenci kağıdı anında başarıyla okundu!`, 'success');
+    if (manualReviewCount > 0) {
+      showToast(
+        `${successCount} kağıt işlendi. ${manualReviewCount} kağıt için "İncele / Düzelt" ile kontrol önerilir.`,
+        'info'
+      );
+    } else if (successCount > 0) {
+      showToast(`${successCount} adet öğrenci kağıdı başarıyla okundu ve kaydedildi!`, 'success');
+    }
     onGradingComplete();
   };
 
@@ -550,13 +602,15 @@ export const OMRScannerModal: React.FC<OMRScannerModalProps> = ({
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 max-h-56 overflow-y-auto p-1">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 max-h-64 overflow-y-auto p-1">
                 {queue.map((item) => (
                   <div
                     key={item.id}
-                    className={`flex items-center gap-3 p-2.5 border rounded-lg text-xs transition-colors ${
+                    className={`flex items-start gap-3 p-2.5 border rounded-lg text-xs transition-colors ${
                       item.status === 'done'
-                        ? 'bg-emerald-50/40 border-emerald-200'
+                        ? item.needsManualReview
+                          ? 'bg-amber-50/50 border-amber-300'
+                          : 'bg-emerald-50/40 border-emerald-200'
                         : item.status === 'processing'
                         ? 'bg-indigo-50/50 border-indigo-200'
                         : 'bg-slate-50 border-slate-200'
@@ -567,19 +621,50 @@ export const OMRScannerModal: React.FC<OMRScannerModalProps> = ({
                       alt={item.name}
                       className="w-12 h-16 object-cover rounded border border-slate-300 shrink-0 bg-white"
                     />
-                    <div className="flex-1 min-w-0">
-                      <div className="font-semibold text-slate-800 truncate">{item.name}</div>
+                    <div className="flex-1 min-w-0 space-y-1">
+                      <div className="flex items-center justify-between gap-1.5">
+                        <div className="font-semibold text-slate-800 truncate">{item.name}</div>
+                        {item.status === 'done' && item.analysisSource && (
+                          <span
+                            className={`text-[9px] font-bold px-1.5 py-0.5 rounded shrink-0 ${
+                              item.analysisSource === 'ai'
+                                ? 'bg-indigo-100 text-indigo-700'
+                                : 'bg-slate-200 text-slate-700'
+                            }`}
+                          >
+                            {item.analysisSource === 'ai' ? 'AI Vision' : 'Yerel OMR'}
+                          </span>
+                        )}
+                      </div>
+
                       {item.status === 'pending' && (
-                        <span className="text-slate-500 text-[11px]">Değerlendirme bekliyor</span>
+                        <span className="text-slate-500 text-[11px] block">Değerlendirme bekliyor</span>
                       )}
                       {item.status === 'processing' && (
                         <span className="text-indigo-600 text-[11px] font-medium flex items-center gap-1">
-                          <RefreshCw className="w-3 h-3 animate-spin" /> OMR Taranıyor...
+                          <RefreshCw className="w-3 h-3 animate-spin" /> Akıllı OMR ile okunuyor...
                         </span>
                       )}
                       {item.status === 'done' && item.result && (
-                        <div className="text-emerald-700 text-[11px] font-semibold mt-0.5">
-                          ✓ No: {item.result.studentNumber} · Doğru: {item.result.correctCount} · Puan: {item.result.totalScore}
+                        <div className="space-y-1">
+                          <div className="text-emerald-700 text-[11px] font-semibold">
+                            ✓ No: {item.result.studentNumber} · {item.result.correctCount}D {item.result.wrongCount}Y {item.result.blankCount}B · Puan: {item.result.totalScore}
+                          </div>
+                          {item.warning && (
+                            <p className="text-[10px] text-amber-800 leading-snug bg-amber-100/70 px-1.5 py-1 rounded">
+                              {item.warning}
+                            </p>
+                          )}
+                          {onInspectResult && (
+                            <button
+                              type="button"
+                              onClick={() => onInspectResult(item.result!)}
+                              className="inline-flex items-center gap-1 text-[11px] font-bold text-indigo-700 hover:text-indigo-900 cursor-pointer"
+                            >
+                              <Eye className="w-3 h-3" />
+                              <span>{item.needsManualReview ? 'Kağıdı İncele & Düzelt' : 'Okunan Şıkları Gör'}</span>
+                            </button>
+                          )}
                         </div>
                       )}
                       {item.status === 'error' && (
@@ -596,16 +681,16 @@ export const OMRScannerModal: React.FC<OMRScannerModalProps> = ({
         {/* Footer Actions */}
         <div className="px-4 sm:px-6 py-3.5 sm:py-4 bg-slate-50 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2.5 shrink-0">
           <div className="text-xs text-slate-500">
-            {doneCount > 0 && `${doneCount} kağıt anında sisteme aktarıldı.`}
+            {doneCount > 0 && `${doneCount} kağıt sisteme kaydedildi.`}
           </div>
 
           <div className="flex flex-wrap items-center gap-2 sm:gap-3 ml-auto">
             <button
               type="button"
               onClick={handleClose}
-              className="px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-200 rounded-lg transition-colors cursor-pointer"
+              className="px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-200 rounded-lg transition-colors cursor-pointer"
             >
-              Kapat
+              {doneCount > 0 && pendingCount === 0 ? 'Sonuçları Gör ve Kapat' : 'Kapat'}
             </button>
 
             {pendingCount > 0 && (
@@ -618,12 +703,12 @@ export const OMRScannerModal: React.FC<OMRScannerModalProps> = ({
                 {isProcessing ? (
                   <>
                     <RefreshCw className="w-4 h-4 animate-spin" />
-                    Hızlı Okuma Yapılıyor...
+                    Optik Okuma Yapılıyor...
                   </>
                 ) : (
                   <>
                     <Zap className="w-4 h-4 text-amber-300" />
-                    {pendingCount} Kağıdı Anında Oku & Puanla
+                    {pendingCount} Kağıdı Oku &amp; Puanla
                   </>
                 )}
               </button>

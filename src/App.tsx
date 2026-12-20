@@ -46,14 +46,23 @@ function MainApp() {
   const [isReportCardOpen, setIsReportCardOpen] = useState(false);
   const [selectedStudent, setSelectedStudent] = useState<StudentResult | null>(null);
 
-  // Sync Cloud Firestore data down to local cache on initial app boot
+  // Sync Cloud Firestore data down to local cache on boot and user switch
   useEffect(() => {
+    const handleCloudSynced = () => {
+      const list = StorageService.getExams();
+      setExams(list);
+      setSelectedExam((prev) => (prev ? list.find((e) => e.id === prev.id) || prev : null));
+    };
+
+    window.addEventListener('testimgeldi:cloud-synced', handleCloudSynced);
     StorageService.syncCloudToLocal()
-      .then(() => {
-        setExams(StorageService.getExams());
-      })
+      .then(handleCloudSynced)
       .catch(() => {});
-  }, []);
+
+    return () => {
+      window.removeEventListener('testimgeldi:cloud-synced', handleCloudSynced);
+    };
+  }, [currentUser?.id]);
 
   // Auto set view based on role and protect admin routes
   useEffect(() => {
@@ -323,7 +332,10 @@ function MainApp() {
           exam={selectedExam}
           onGradingComplete={() => {
             refreshExams();
+          }}
+          onInspectResult={(res) => {
             setIsOMRScannerOpen(false);
+            handleSelectStudentForDetail(res);
           }}
         />
       )}

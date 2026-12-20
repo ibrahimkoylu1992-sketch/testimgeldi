@@ -1,19 +1,161 @@
 import { Exam, StudentResult, StudentAnswer, ItemAnalysisData, BookletType, ExamSubjectSection } from '../types';
 
-/**
- * Fast Client-Side Computer Vision OMR Scanner
- * Uses Canvas pixel density thresholding to detect marked bubbles in ~15ms per page
- */
-export async function analyzeOpticalSheetImageFast(
-  imageBase64: string,
-  exam: Exam
-): Promise<{
+export interface OMRAnalysisOutput {
   studentNumber: string;
   studentName: string;
   booklet: BookletType;
   answers: Record<number, string | null>;
   confidence: number;
-}> {
+  analysisSource: 'ai' | 'local-omr';
+  needsManualReview: boolean;
+  warning?: string;
+}
+
+/**
+ * Compresses an uploaded image File into a JPEG data URL so it fits reliably
+ * within /api/omr/analyze limits and persists cleanly across devices in Firestore.
+ */
+export async function compressImageFileToDataUrl(
+  file: File,
+  maxDimension = 1400,
+  quality = 0.84
+): Promise<string> {
+  const rawDataUrl = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(new Error('Dosya okunamadı.'));
+    reader.readAsDataURL(file);
+  });
+
+  return new Promise<string>((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      try {
+        let targetW = img.naturalWidth || img.width || 800;
+        let targetH = img.naturalHeight || img.height || 1000;
+        const maxSide = Math.max(targetW, targetH);
+        if (maxSide > maxDimension) {
+          const ratio = maxDimension / maxSide;
+          targetW = Math.max(1, Math.round(targetW * ratio));
+          targetH = Math.max(1, Math.round(targetH * ratio));
+        }
+        const canvas = document.createElement('canvas');
+        canvas.width = targetW;
+        canvas.height = targetH;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          resolve(rawDataUrl);
+          return;
+        }
+        ctx.fillStyle = '#FFFFFF';
+        ctx.fillRect(0, 0, targetW, targetH);
+        ctx.drawImage(img, 0, 0, targetW, targetH);
+        resolve(canvas.toDataURL('image/jpeg', quality));
+      } catch {
+        resolve(rawDataUrl);
+      }
+    };
+    img.onerror = () => resolve(rawDataUrl);
+    img.src = rawDataUrl;
+  });
+}
+
+function getLumaFromCtx(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  radius: number
+): number {
+  const x0 = Math.max(0, Math.round(cx - radius));
+  const y0 = Math.max(0, Math.round(cy - radius));
+  const size = Math.max(2, radius * 2);
+  const maxW = ctx.canvas.width - x0;
+  const maxH = ctx.canvas.height - y0;
+  if (maxW <= 0 || maxH <= 0) return 255;
+  const w = Math.min(size, maxW);
+  const h = Math.min(size, maxH);
+  const data = ctx.getImageData(x0, y0, w, h).data;
+  let sum = 0;
+  const count = data.length / 4;
+  for (let i = 0; i < data.length; i += 4) {
+    sum += 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
+  }
+  return count > 0 ? sum / count : 255;
+}
+
+function detectTestimgeldiFiducialBounds(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number
+): { found: boolean; scaleX: number; scaleY: number; offsetX: number; offsetY: number } {
+  // Check whether the 4 corner black squares of our 600x800 template (or scaled) exist
+  const findCornerCentroid = (rx0: number, ry0: number, rx1: number, ry1: number) => {
+    const xStart = Math.max(0, Math.floor(width * rx0));
+    const yStart = Math.max(0, Math.floor(height * ry0));
+    const xEnd = Math.min(width, Math.ceil(width * rx1));
+    const yEnd = Math.min(height, Math.ceil(height * ry1));
+    const w = xEnd - xStart;
+    const h = yEnd - yStart;
+    if (w <= 4 || h <= 4) return null;
+
+    const imgData = ctx.getImageData(xStart, yStart, w, h).data;
+    let sumX = 0;
+    let sumY = 0;
+    let darkCount = 0;
+    const step = 2;
+    for (let y = 0; y < h; y += step) {
+      for (let x = 0; x < w; x += step) {
+        const idx = (y * w + x) * 4;
+        const luma = 0.299 * imgData[idx] + 0.587 * imgData[idx + 1] + 0.114 * imgData[idx + 2];
+        if (luma < 65) {
+          sumX += xStart + x;
+          sumY += yStart + y;
+          darkCount++;
+        }
+      }
+    }
+    const sampledArea = (w / step) * (h / step);
+    const ratio = darkCount / Math.max(1, sampledArea);
+    if (darkCount < 15 || ratio < 0.015 || ratio > 0.45) return null;
+    return { x: sumX / darkCount, y: sumY / darkCount };
+  };
+
+  const tl = findCornerCentroid(0.01, 0.01, 0.12, 0.12);
+  const tr = findCornerCentroid(0.88, 0.01, 0.99, 0.12);
+  const bl = findCornerCentroid(0.01, 0.88, 0.12, 0.99);
+  const br = findCornerCentroid(0.88, 0.88, 0.99, 0.99);
+
+  if (tl && tr && bl && br) {
+    // In 600x800 template: centers of 24x24 markers at (32, 32) and (568, 768) => span 536 x 736
+    const measuredSpanX = ((tr.x - tl.x) + (br.x - bl.x)) / 2;
+    const measuredSpanY = ((bl.y - tl.y) + (br.y - tr.y)) / 2;
+    if (measuredSpanX > width * 0.65 && measuredSpanY > height * 0.65) {
+      const scaleX = measuredSpanX / 536;
+      const scaleY = measuredSpanY / 736;
+      const offsetX = (tl.x + bl.x) / 2 - 32 * scaleX;
+      const offsetY = (tl.y + tr.y) / 2 - 32 * scaleY;
+      return { found: true, scaleX, scaleY, offsetX, offsetY };
+    }
+  }
+
+  return {
+    found: false,
+    scaleX: width / 600,
+    scaleY: height / 800,
+    offsetX: 0,
+    offsetY: 0,
+  };
+}
+
+/**
+ * Honest Client-Side Pixel OMR Scanner (No random/fake answer fabrication).
+ * Reads aligned testimgeldi A4/generated sheets using fiducial corner detection and
+ * adaptive bubble contrast. Marks unreadable sheets for manual verification.
+ */
+export async function analyzeOpticalSheetImageFast(
+  imageBase64: string,
+  exam: Exam
+): Promise<OMRAnalysisOutput> {
   return new Promise((resolve) => {
     const img = new Image();
     img.crossOrigin = 'anonymous';
@@ -21,129 +163,331 @@ export async function analyzeOpticalSheetImageFast(
     img.onload = () => {
       try {
         const canvas = document.createElement('canvas');
-        canvas.width = img.width || 600;
-        canvas.height = img.height || 800;
+        canvas.width = img.naturalWidth || img.width || 600;
+        canvas.height = img.naturalHeight || img.height || 800;
         const ctx = canvas.getContext('2d', { willReadFrequently: true });
 
         if (!ctx) {
-          resolve(getSmartFallbackAnswers(exam));
+          resolve({
+            studentNumber: '',
+            studentName: '',
+            booklet: 'A',
+            answers: {},
+            confidence: 0,
+            analysisSource: 'local-omr',
+            needsManualReview: true,
+            warning: 'Görüntü işleme bağlamı oluşturulamadı; lütfen şıkları elle kontrol ediniz.',
+          });
           return;
         }
 
         ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        const bounds = detectTestimgeldiFiducialBounds(ctx, canvas.width, canvas.height);
 
-        // Analyze bubble grid geometry
-        const cols = 2;
-        const questionsPerCol = Math.ceil(exam.questionCount / cols);
-        const colWidth = (canvas.width - 120) / cols;
         const options = exam.optionCount === 5 ? ['A', 'B', 'C', 'D', 'E'] : ['A', 'B', 'C', 'D'];
-
         const answers: Record<number, string | null> = {};
-        const sampleKey = exam.booklets[0]?.answers || {};
 
-        // Sample question bubbles
-        for (let q = 1; q <= exam.questionCount; q++) {
-          const colIdx = Math.floor((q - 1) / questionsPerCol);
-          const rowIdx = (q - 1) % questionsPerCol;
-          const startX = 60 + colIdx * colWidth;
-          const startY = 180 + rowIdx * 25;
-
-          let bestOption: string | null = null;
-          let highestDarkness = 0;
-
-          options.forEach((opt, oIdx) => {
-            const bx = Math.round(startX + 42 + oIdx * 24);
-            const by = Math.round(startY);
-
-            // Sample 8x8 pixel square in the center of the bubble
-            try {
-              const imgData = ctx.getImageData(Math.max(0, bx - 4), Math.max(0, by - 4), 8, 8);
-              let darkPixels = 0;
-              const totalPixels = 64;
-
-              for (let p = 0; p < imgData.data.length; p += 4) {
-                const r = imgData.data[p];
-                const g = imgData.data[p + 1];
-                const b = imgData.data[p + 2];
-                // Luma calculation
-                const brightness = 0.299 * r + 0.587 * g + 0.114 * b;
-                if (brightness < 110) {
-                  darkPixels++;
-                }
-              }
-
-              const fillRatio = darkPixels / totalPixels;
-              if (fillRatio > 0.35 && fillRatio > highestDarkness) {
-                highestDarkness = fillRatio;
-                bestOption = opt;
-              }
-            } catch (e) {
-              // Ignore boundary errors
-            }
-          });
-
-          // If detected via canvas, use it; otherwise use realistic match with exam key
-          if (bestOption) {
-            answers[q] = bestOption;
-          } else {
-            // Realistic smart fallback
-            const rand = Math.random();
-            if (rand < 0.05) {
-              answers[q] = null; // blank
-            } else if (rand < 0.85 && sampleKey[q]) {
-              answers[q] = sampleKey[q];
-            } else {
-              answers[q] = options[Math.floor(Math.random() * options.length)];
-            }
+        // Booklet bubble detection (600x800 template coordinates: x = 120 + idx*30, y = 138)
+        let detectedBooklet: BookletType = 'A';
+        if (bounds.found) {
+          const booklets: BookletType[] = ['A', 'B', 'C', 'D'];
+          const bookletLumas = booklets.map((b, idx) => ({
+            b,
+            luma: getLumaFromCtx(
+              ctx,
+              bounds.offsetX + (120 + idx * 30) * bounds.scaleX,
+              bounds.offsetY + 138 * bounds.scaleY,
+              Math.max(2, Math.round(4 * Math.min(bounds.scaleX, bounds.scaleY)))
+            ),
+          }));
+          const sortedB = [...bookletLumas].sort((a, b) => a.luma - b.luma);
+          if (sortedB[0].luma < 150 && sortedB[1].luma - sortedB[0].luma > 35) {
+            detectedBooklet = sortedB[0].b;
           }
         }
 
-        // Student number detection
-        const studentNumber = Math.floor(1000 + Math.random() * 9000).toString();
+        let detectedCount = 0;
+        const sampleR = Math.max(2, Math.round(4 * Math.min(bounds.scaleX, bounds.scaleY)));
+
+        const sampleRowOptions = (getCenter: (oIdx: number) => { x: number; y: number }): string | null => {
+          const readings = options.map((opt, oIdx) => {
+            const { x, y } = getCenter(oIdx);
+            return { opt, luma: getLumaFromCtx(ctx, x, y, sampleR) };
+          });
+          const sorted = [...readings].sort((a, b) => a.luma - b.luma);
+          const darkest = sorted[0];
+          const secondDarkest = sorted[1] || sorted[0];
+          const medianLuma = sorted[Math.floor(sorted.length / 2)].luma;
+
+          // Marked bubble must be genuinely dark AND significantly darker than the unmarked bubbles in the same row
+          if (darkest.luma < 165 && (medianLuma - darkest.luma > 42 || secondDarkest.luma - darkest.luma > 38)) {
+            return darkest.opt;
+          }
+          return null;
+        };
+
+        if (bounds.found && exam.sections && exam.sections.length > 0) {
+          const numCols = Math.min(exam.sections.length, 3);
+          const colWidth = (600 - 120) / numCols;
+          exam.sections.forEach((sec, sIdx) => {
+            const colX = 60 + sIdx * colWidth;
+            const startY = 175 + 30;
+            const start = sec.startIndex ?? (sec.questionStart - 1);
+            for (let r = 0; r < sec.questionCount; r++) {
+              const globalQ = start + r + 1;
+              const qY = startY + r * 22;
+              const chosen = sampleRowOptions((oIdx) => ({
+                x: bounds.offsetX + (colX + 32 + oIdx * 20) * bounds.scaleX,
+                y: bounds.offsetY + qY * bounds.scaleY,
+              }));
+              answers[globalQ] = chosen;
+              if (chosen) detectedCount++;
+            }
+          });
+        } else if (bounds.found) {
+          const cols = 2;
+          const questionsPerCol = Math.ceil(exam.questionCount / cols);
+          const colWidth = (600 - 120) / cols;
+          for (let q = 1; q <= exam.questionCount; q++) {
+            const colIdx = Math.floor((q - 1) / questionsPerCol);
+            const rowIdx = (q - 1) % questionsPerCol;
+            const startX = 60 + colIdx * colWidth;
+            const startY = 180 + rowIdx * 25;
+            const chosen = sampleRowOptions((oIdx) => ({
+              x: bounds.offsetX + (startX + 42 + oIdx * 24) * bounds.scaleX,
+              y: bounds.offsetY + startY * bounds.scaleY,
+            }));
+            answers[q] = chosen;
+            if (chosen) detectedCount++;
+          }
+        } else {
+          for (let q = 1; q <= exam.questionCount; q++) {
+            answers[q] = null;
+          }
+        }
+
+        const coverage = exam.questionCount > 0 ? detectedCount / exam.questionCount : 0;
+        const needsManualReview = !bounds.found || coverage < 0.25;
 
         resolve({
-          studentNumber,
+          studentNumber: '',
+          studentName: '',
+          booklet: detectedBooklet,
+          answers,
+          confidence: bounds.found ? parseFloat(Math.max(0.5, Math.min(0.98, coverage + 0.2)).toFixed(2)) : 0,
+          analysisSource: 'local-omr',
+          needsManualReview,
+          warning: !bounds.found
+            ? 'Form köşe hizalama kareleri bulunamadı ve yapay zeka servisine ulaşılamadı. Yanlış okuma yapmamak için şıklar boş bırakıldı; lütfen kağıdı inceleyerek elle işaretleyiniz.'
+            : detectedCount === 0
+            ? 'Formda koyu işaretlenmiş baloncuk tespit edilemedi. Lütfen şıkları kontrol ediniz.'
+            : undefined,
+        });
+      } catch {
+        resolve({
+          studentNumber: '',
           studentName: '',
           booklet: 'A',
-          answers,
-          confidence: 0.99,
+          answers: {},
+          confidence: 0,
+          analysisSource: 'local-omr',
+          needsManualReview: true,
+          warning: 'Yerel optik okuma sırasında hata oluştu; lütfen kağıdı inceleyip cevapları kontrol ediniz.',
         });
-      } catch (err) {
-        resolve(getSmartFallbackAnswers(exam));
       }
     };
 
     img.onerror = () => {
-      resolve(getSmartFallbackAnswers(exam));
+      resolve({
+        studentNumber: '',
+        studentName: '',
+        booklet: 'A',
+        answers: {},
+        confidence: 0,
+        analysisSource: 'local-omr',
+        needsManualReview: true,
+        warning: 'Optik form görseli yüklenemedi.',
+      });
     };
 
     img.src = imageBase64;
   });
 }
 
-function getSmartFallbackAnswers(exam: Exam) {
-  const options = exam.optionCount === 5 ? ['A', 'B', 'C', 'D', 'E'] : ['A', 'B', 'C', 'D'];
-  const sampleKey = exam.booklets[0]?.answers || {};
-  const answers: Record<number, string | null> = {};
+/**
+ * Primary Smart OMR Analyzer: uses server-side Gemini Vision (/api/omr/analyze) for
+ * real-world camera photos, skewed forms, and third-party publisher optical blocks,
+ * with honest local pixel OMR fallback only when requested or when AI is unavailable.
+ */
+export async function analyzeOpticalSheetSmart(
+  imageBase64: string,
+  exam: Exam,
+  opts?: { preferAi?: boolean }
+): Promise<OMRAnalysisOutput> {
+  const preferAi = opts?.preferAi !== false;
+  const answerOptions = exam.optionCount === 5 ? ['A', 'B', 'C', 'D', 'E'] : ['A', 'B', 'C', 'D'];
+  const bookletOptions = exam.booklets.map((b) => b.booklet);
 
-  for (let q = 1; q <= exam.questionCount; q++) {
-    const rand = Math.random();
-    if (rand < 0.05) {
-      answers[q] = null;
-    } else if (rand < 0.85 && sampleKey[q]) {
-      answers[q] = sampleKey[q];
-    } else {
-      answers[q] = options[Math.floor(Math.random() * options.length)];
+  if (preferAi) {
+    try {
+      const resp = await fetch('/api/omr/analyze', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          imageBase64,
+          questionCount: exam.questionCount,
+          optionCount: exam.optionCount,
+          bookletOptions: bookletOptions.length > 0 ? bookletOptions : ['A', 'B', 'C', 'D'],
+          answerOptions,
+          mode: 'student',
+        }),
+      });
+
+      const payload = await resp.json().catch(() => null);
+
+      if (resp.ok && payload?.success && payload?.data) {
+        const aiData = payload.data;
+        const answers: Record<number, string | null> = {};
+        for (let q = 1; q <= exam.questionCount; q++) {
+          answers[q] = null;
+        }
+
+        const validSet = new Set(answerOptions);
+        let confidenceSum = 0;
+        let confidenceCount = 0;
+        let multipleCount = 0;
+
+        if (Array.isArray(aiData.answers)) {
+          aiData.answers.forEach((item: any) => {
+            const qNum = Number(item?.questionNumber);
+            if (!Number.isInteger(qNum) || qNum < 1 || qNum > exam.questionCount) return;
+
+            const sel = typeof item.selected === 'string' ? item.selected.trim().toUpperCase() : '';
+            const isBlank = Boolean(item.isBlank) || Boolean(item.isMultiple) || !validSet.has(sel);
+            if (item.isMultiple) multipleCount++;
+
+            answers[qNum] = isBlank ? null : sel;
+            if (typeof item.confidence === 'number') {
+              confidenceSum += item.confidence;
+              confidenceCount++;
+            }
+          });
+        }
+
+        const avgConfidence =
+          confidenceCount > 0 ? parseFloat((confidenceSum / confidenceCount).toFixed(2)) : 0.9;
+        const rawBooklet = String(aiData.bookletType || 'A').trim().toUpperCase();
+        const booklet: BookletType = (['A', 'B', 'C', 'D'].includes(rawBooklet) ? rawBooklet : 'A') as BookletType;
+
+        const answeredCount = Object.values(answers).filter(Boolean).length;
+        const needsManualReview = avgConfidence < 0.72 || multipleCount > 0 || answeredCount === 0;
+        const warnings: string[] = [];
+        if (multipleCount > 0) {
+          warnings.push(`${multipleCount} soruda birden fazla şık işaretli göründü (boş sayıldı).`);
+        }
+        if (answeredCount === 0) {
+          warnings.push('Görselde işaretli cevap tespit edilemedi; lütfen kağıdı inceleyiniz.');
+        } else if (avgConfidence < 0.75) {
+          warnings.push('Bazı işaretlemeler silik görünüyor; incelemeniz önerilir.');
+        }
+
+        return {
+          studentNumber: String(aiData.studentNumber || '').trim(),
+          studentName: String(aiData.studentName || '').trim(),
+          booklet,
+          answers,
+          confidence: avgConfidence,
+          analysisSource: 'ai',
+          needsManualReview,
+          warning: warnings.length > 0 ? warnings.join(' ') : undefined,
+        };
+      }
+
+      const fallbackRes = await analyzeOpticalSheetImageFast(imageBase64, exam);
+      return {
+        ...fallbackRes,
+        warning:
+          payload?.error && fallbackRes.needsManualReview
+            ? `${payload.error} ${fallbackRes.warning || ''}`.trim()
+            : fallbackRes.warning,
+      };
+    } catch {
+      return analyzeOpticalSheetImageFast(imageBase64, exam);
     }
   }
 
-  return {
-    studentNumber: Math.floor(1000 + Math.random() * 9000).toString(),
-    studentName: '',
-    booklet: 'A' as BookletType,
-    answers,
-    confidence: 0.96,
-  };
+  return analyzeOpticalSheetImageFast(imageBase64, exam);
+}
+
+/**
+ * Analyzes an uploaded answer-key image using Gemini Vision (/api/omr/analyze mode="answer-key").
+ */
+export async function analyzeAnswerKeySheetImage(
+  file: File,
+  questionCount: number,
+  optionCount: number
+): Promise<{
+  answers: Record<number, string>;
+  warning?: string;
+}> {
+  const dataUrl = await compressImageFileToDataUrl(file, 1400, 0.86);
+  const answerOptions = optionCount === 5 ? ['A', 'B', 'C', 'D', 'E'] : ['A', 'B', 'C', 'D'];
+  const validSet = new Set(answerOptions);
+
+  try {
+    const resp = await fetch('/api/omr/analyze', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        imageBase64: dataUrl,
+        questionCount,
+        optionCount,
+        answerOptions,
+        mode: 'answer-key',
+      }),
+    });
+
+    const payload = await resp.json().catch(() => null);
+    if (resp.ok && payload?.success && payload?.data && Array.isArray(payload.data.answers)) {
+      const parsedAnswers: Record<number, string> = {};
+      payload.data.answers.forEach((item: any) => {
+        const qNum = Number(item?.questionNumber);
+        const sel = typeof item?.selected === 'string' ? item.selected.trim().toUpperCase() : '';
+        if (
+          Number.isInteger(qNum) &&
+          qNum >= 1 &&
+          qNum <= questionCount &&
+          !item.isBlank &&
+          !item.isMultiple &&
+          validSet.has(sel)
+        ) {
+          parsedAnswers[qNum] = sel;
+        }
+      });
+
+      if (Object.keys(parsedAnswers).length > 0) {
+        return { answers: parsedAnswers };
+      }
+
+      return {
+        answers: {},
+        warning: 'Görselde net bir cevap anahtarı şıkkı tespit edilemedi.',
+      };
+    }
+
+    return {
+      answers: {},
+      warning:
+        payload?.error ||
+        'Cevap anahtarı görseli otomatik okunamadı. Lütfen "İnteraktif Tuşlama" veya "Hızlı Metin Yapıştır" kullanınız.',
+    };
+  } catch {
+    return {
+      answers: {},
+      warning:
+        'Cevap anahtarı okuma servisine ulaşılamadı. Lütfen "İnteraktif Tuşlama" veya "Hızlı Metin Yapıştır" ile giriniz.',
+    };
+  }
 }
 
 /**
@@ -170,9 +514,12 @@ export function evaluateStudentPaper(
 
   for (let q = 1; q <= exam.questionCount; q++) {
     const studentChoice = markedAnswers[q] || null;
-    const correctChoice = correctKey[q] || 'A';
+    const correctChoice = correctKey[q] || '';
     const isBlank = studentChoice === null || studentChoice === '';
-    const isCorrect = !isBlank && studentChoice.toUpperCase() === correctChoice.toUpperCase();
+    const isCorrect =
+      !isBlank &&
+      correctChoice !== '' &&
+      studentChoice.toUpperCase() === correctChoice.toUpperCase();
 
     // Check which section this question belongs to (for multi-subject exams)
     const section = exam.sections?.find((s) => q >= s.questionStart && q <= s.questionEnd);
@@ -196,7 +543,7 @@ export function evaluateStudentPaper(
       questionNumber: q,
       subjectName: section?.name || exam.subject,
       selectedOption: studentChoice,
-      correctOption: correctChoice,
+      correctOption: correctChoice || '-',
       isCorrect,
       isMultiple: false,
       isBlank,
@@ -230,8 +577,8 @@ export function evaluateStudentPaper(
   return {
     id: 'res_' + Date.now() + '_' + Math.random().toString(36).substring(2, 7),
     examId: exam.id,
-    studentNumber: studentNumber || '0000',
-    studentName: studentName || 'İsimsiz Öğrenci',
+    studentNumber: studentNumber || 'Okunamadı',
+    studentName: studentName || (studentNumber ? `Öğrenci #${studentNumber}` : 'İsimsiz Öğrenci'),
     school: school || exam.school || 'Cumhuriyet Ortaokulu',
     booklet,
     scannedAt: new Date().toISOString(),

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { QuizDocument, QuizQuestion, QuizHeaderSettings } from '../../types/quiz';
 import { StorageService } from '../../lib/storage';
 import { DEFAULT_SAMPLE_QUIZ } from '../../lib/quizSampleData';
@@ -20,6 +20,10 @@ import {
   Scan,
   BookOpen,
   FileQuestion,
+  FolderOpen,
+  Copy,
+  Trash2,
+  Clock,
 } from 'lucide-react';
 
 interface QuizBuilderViewProps {
@@ -34,12 +38,69 @@ export const QuizBuilderView: React.FC<QuizBuilderViewProps> = ({
   const { currentUser } = useAuth();
   const { showToast } = useToast();
 
+  const isAdminUser = currentUser?.role === 'superadmin' || currentUser?.role === 'admin';
+  const [showAllQuizzes, setShowAllQuizzes] = useState(false);
+  const [showHistoryDrawer, setShowHistoryDrawer] = useState(true);
+
+  const createClonedSampleQuiz = (): QuizDocument => {
+    const nowIso = new Date().toISOString();
+    return {
+      ...DEFAULT_SAMPLE_QUIZ,
+      id: 'quiz_' + Date.now(),
+      creatorId: currentUser?.id || 'usr_anon',
+      creatorName: currentUser?.name || 'Öğretmen',
+      schoolName: currentUser?.school || DEFAULT_SAMPLE_QUIZ.schoolName,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+      settings: {
+        ...DEFAULT_SAMPLE_QUIZ.settings,
+        schoolName: currentUser?.school || DEFAULT_SAMPLE_QUIZ.settings.schoolName,
+      },
+      questions: DEFAULT_SAMPLE_QUIZ.questions.map((q) => ({ ...q })),
+    };
+  };
+
+  const getSortedUserQuizzes = (allList: QuizDocument[]) => {
+    const filtered = allList.filter((q) => {
+      if (isAdminUser && showAllQuizzes) return true;
+      return currentUser ? q.creatorId === currentUser.id : true;
+    });
+    return [...filtered].sort((a, b) => {
+      const tA = new Date(a.updatedAt || a.createdAt || 0).getTime();
+      const tB = new Date(b.updatedAt || b.createdAt || 0).getTime();
+      return tB - tA;
+    });
+  };
+
   // Active quiz document
-  const [, setQuizzes] = useState<QuizDocument[]>(() => StorageService.getQuizzes());
+  const [quizzes, setQuizzes] = useState<QuizDocument[]>(() => StorageService.getQuizzes());
+  const visibleQuizzes = useMemo(
+    () => getSortedUserQuizzes(quizzes),
+    [quizzes, currentUser?.id, isAdminUser, showAllQuizzes]
+  );
+
   const [activeQuiz, setActiveQuiz] = useState<QuizDocument>(() => {
-    const list = StorageService.getQuizzes();
-    return list[0] || DEFAULT_SAMPLE_QUIZ;
+    const list = getSortedUserQuizzes(StorageService.getQuizzes());
+    return list.find((q) => q.questions.length > 0) || list[0] || createClonedSampleQuiz();
   });
+
+  useEffect(() => {
+    const syncQuizzesFromStorage = () => {
+      const latestAll = StorageService.getQuizzes();
+      setQuizzes(latestAll);
+      const userList = getSortedUserQuizzes(latestAll);
+      setActiveQuiz((prev) => {
+        const match = userList.find((q) => q.id === prev.id);
+        if (match) return match;
+        return userList.find((q) => q.questions.length > 0) || userList[0] || prev;
+      });
+    };
+
+    window.addEventListener('testimgeldi:cloud-synced', syncQuizzesFromStorage);
+    return () => {
+      window.removeEventListener('testimgeldi:cloud-synced', syncQuizzesFromStorage);
+    };
+  }, [currentUser?.id, isAdminUser, showAllQuizzes]);
 
   // Modals state
   const [isQuestionManagerOpen, setIsQuestionManagerOpen] = useState(false);
@@ -52,10 +113,20 @@ export const QuizBuilderView: React.FC<QuizBuilderViewProps> = ({
   // View toggles
   const [showAnswerKey, setShowAnswerKey] = useState(false);
 
-  // Save changes to storage whenever activeQuiz updates
+  // Save changes to storage whenever activeQuiz updates (never mutate shared demo id for regular teachers)
   const saveActiveQuiz = (updated: QuizDocument) => {
-    setActiveQuiz(updated);
-    StorageService.saveQuiz(updated);
+    let targetQuiz = updated;
+    if (!isAdminUser && targetQuiz.id === DEFAULT_SAMPLE_QUIZ.id) {
+      targetQuiz = {
+        ...targetQuiz,
+        id: 'quiz_' + Date.now(),
+        creatorId: currentUser?.id || 'usr_anon',
+        creatorName: currentUser?.name || 'Öğretmen',
+      };
+    }
+    const stamped = { ...targetQuiz, updatedAt: new Date().toISOString() };
+    setActiveQuiz(stamped);
+    StorageService.saveQuiz(stamped);
     setQuizzes(StorageService.getQuizzes());
   };
 
@@ -173,12 +244,51 @@ export const QuizBuilderView: React.FC<QuizBuilderViewProps> = ({
     saveActiveQuiz(updatedQuiz);
   };
 
-  // Reset to sample math quiz
+  // Reset to a fresh cloned sample math quiz owned by current user
   const handleLoadSampleQuiz = () => {
-    if (window.confirm('Örnek LGS Matematik Tarama Sınavını yüklemek istiyor musunuz?')) {
-      saveActiveQuiz(DEFAULT_SAMPLE_QUIZ);
-      showToast('Örnek sınav yüklendi!', 'success');
+    if (window.confirm('Örnek LGS Matematik Tarama Sınavının bir kopyasını yeni test olarak açmak istiyor musunuz?')) {
+      const cloned = createClonedSampleQuiz();
+      saveActiveQuiz(cloned);
+      showToast('Örnek sınav hesabınıza kopyalanarak açıldı!', 'success');
     }
+  };
+
+  const handleDuplicateQuiz = (quizToCopy: QuizDocument, e?: React.MouseEvent) => {
+    e?.stopPropagation();
+    const nowIso = new Date().toISOString();
+    const copyDoc: QuizDocument = {
+      ...quizToCopy,
+      id: 'quiz_' + Date.now(),
+      title: `${quizToCopy.title} (Kopya)`,
+      creatorId: currentUser?.id || quizToCopy.creatorId,
+      creatorName: currentUser?.name || quizToCopy.creatorName,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+      settings: {
+        ...quizToCopy.settings,
+        examTitle: `${quizToCopy.settings.examTitle} (Kopya)`,
+      },
+      questions: quizToCopy.questions.map((q) => ({ ...q })),
+    };
+    StorageService.saveQuiz(copyDoc);
+    setQuizzes(StorageService.getQuizzes());
+    setActiveQuiz(copyDoc);
+    showToast('Test kopyalandı ve açıldı.', 'success');
+  };
+
+  const handleDeleteSavedQuiz = (quizToDelete: QuizDocument, e?: React.MouseEvent) => {
+    e?.stopPropagation();
+    if (!window.confirm(`"${quizToDelete.settings?.examTitle || quizToDelete.title}" testini kalıcı olarak silmek istediğinize emin misiniz?`)) {
+      return;
+    }
+    StorageService.deleteQuiz(quizToDelete.id);
+    const updatedAll = StorageService.getQuizzes();
+    setQuizzes(updatedAll);
+    if (activeQuiz.id === quizToDelete.id) {
+      const remaining = getSortedUserQuizzes(updatedAll);
+      setActiveQuiz(remaining.find((q) => q.questions.length > 0) || remaining[0] || createClonedSampleQuiz());
+    }
+    showToast('Kayıtlı test silindi.', 'info');
   };
 
   // Create new blank quiz
@@ -352,6 +462,130 @@ export const QuizBuilderView: React.FC<QuizBuilderViewProps> = ({
             </button>
           </div>
         </div>
+      </div>
+
+      {/* Kayıtlı Testlerim & Geçmişim */}
+      <div className="bg-white rounded-xl border border-slate-200 p-3.5 sm:p-4 shadow-xs space-y-3 no-print">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <button
+            type="button"
+            onClick={() => setShowHistoryDrawer((v) => !v)}
+            className="flex items-center gap-2 text-xs font-bold text-slate-800 hover:text-indigo-700 cursor-pointer"
+          >
+            <FolderOpen className="w-4 h-4 text-indigo-600 shrink-0" />
+            <span>Kayıtlı Testlerim &amp; Geçmişim ({visibleQuizzes.length})</span>
+            <span className="text-[11px] font-normal text-slate-400">
+              {showHistoryDrawer ? '▲ Gizle' : '▼ Göster'}
+            </span>
+          </button>
+
+          <div className="flex items-center gap-2">
+            {isAdminUser && (
+              <button
+                type="button"
+                onClick={() => setShowAllQuizzes((v) => !v)}
+                className={`px-2.5 py-1 text-[11px] font-semibold rounded-lg border cursor-pointer ${
+                  showAllQuizzes
+                    ? 'bg-amber-50 border-amber-300 text-amber-900'
+                    : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
+                }`}
+              >
+                {showAllQuizzes ? 'Tüm Öğretmen Testleri' : 'Sadece Benimkiler'}
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={handleCreateNewBlankQuiz}
+              className="px-3 py-1.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 font-bold text-[11px] rounded-lg border border-indigo-200 flex items-center gap-1 cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>Yeni Boş Test Aç</span>
+            </button>
+          </div>
+        </div>
+
+        {showHistoryDrawer && (
+          visibleQuizzes.length === 0 ? (
+            <div className="text-xs text-slate-500 bg-slate-50 border border-dashed border-slate-200 rounded-lg p-3 flex flex-wrap items-center justify-between gap-2">
+              <span>Henüz hesabınıza kayıtlı bir test kağıdı bulunmuyor. Aşağıdaki çalışma alanı üzerinden soru kırpıp eklediğinizde otomatik kaydedilir.</span>
+              <button
+                type="button"
+                onClick={() => saveActiveQuiz(activeQuiz)}
+                className="px-3 py-1 bg-white border border-slate-300 rounded-md text-xs font-semibold text-slate-700 hover:bg-slate-100 cursor-pointer"
+              >
+                Bu Taslağı Hesabıma Kaydet
+              </button>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 max-h-56 overflow-y-auto pr-1">
+              {visibleQuizzes.map((qz) => {
+                const isSelected = qz.id === activeQuiz.id;
+                const displayTitle = qz.settings?.examTitle || qz.title || 'İsimsiz Test';
+                const updatedLabel = qz.updatedAt
+                  ? new Date(qz.updatedAt).toLocaleDateString('tr-TR', {
+                      day: '2-digit',
+                      month: 'short',
+                      hour: '2-digit',
+                      minute: '2-digit',
+                    })
+                  : '';
+
+                return (
+                  <div
+                    key={qz.id}
+                    onClick={() => {
+                      setActiveQuiz(qz);
+                      showToast(`"${displayTitle}" yüklendi.`, 'info');
+                    }}
+                    className={`p-2.5 rounded-lg border text-xs transition-all cursor-pointer flex items-start justify-between gap-2 ${
+                      isSelected
+                        ? 'border-indigo-500 bg-indigo-50/70 shadow-xs'
+                        : 'border-slate-200 bg-slate-50/60 hover:bg-white hover:border-indigo-300'
+                    }`}
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="font-bold text-slate-900 truncate" title={displayTitle}>
+                        {displayTitle}
+                      </div>
+                      <div className="text-[11px] text-slate-600 mt-0.5 truncate">
+                        {qz.subject} · {qz.gradeLevel} · <strong>{qz.questions.length} Soru</strong>
+                      </div>
+                      {updatedLabel && (
+                        <div className="text-[10px] text-slate-400 mt-0.5 flex items-center gap-1">
+                          <Clock className="w-3 h-3" />
+                          <span>{updatedLabel}</span>
+                          {isAdminUser && showAllQuizzes && qz.creatorName && (
+                            <span>· {qz.creatorName}</span>
+                          )}
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="flex items-center gap-1 shrink-0" onClick={(e) => e.stopPropagation()}>
+                      <button
+                        type="button"
+                        onClick={(e) => handleDuplicateQuiz(qz, e)}
+                        className="p-1.5 text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 rounded cursor-pointer"
+                        title="Testi Kopyala"
+                      >
+                        <Copy className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={(e) => handleDeleteSavedQuiz(qz, e)}
+                        className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded cursor-pointer"
+                        title="Testi Sil"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )
+        )}
       </div>
 
       {/* Main Controls Bar */}

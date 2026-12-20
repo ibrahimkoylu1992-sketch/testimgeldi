@@ -49,12 +49,19 @@ app.get('/api/health', (_req, res) => {
   });
 });
 
-// OMR AI Vision Grader Endpoint
+// OMR AI Vision Grader Endpoint (Interactions API + gemini-helium)
 app.post('/api/omr/analyze', async (req, res) => {
   try {
-    const { imageBase64, questionCount = 20, bookletOptions = ['A', 'B', 'C', 'D'], answerOptions = ['A', 'B', 'C', 'D', 'E'] } = req.body;
+    const {
+      imageBase64,
+      questionCount = 20,
+      optionCount,
+      bookletOptions = ['A', 'B', 'C', 'D'],
+      answerOptions,
+      mode = 'student',
+    } = req.body || {};
 
-    if (!imageBase64) {
+    if (!imageBase64 || typeof imageBase64 !== 'string') {
       return res.status(400).json({ error: 'Resim verisi (imageBase64) gereklidir.' });
     }
 
@@ -65,69 +72,126 @@ app.post('/api/omr/analyze', async (req, res) => {
       });
     }
 
-    // Clean base64 string
-    const base64Data = imageBase64.replace(/^data:image\/\w+;base64,/, '');
+    const qCount = Math.max(1, Math.min(200, parseInt(String(questionCount), 10) || 20));
+    const effectiveOptions: string[] = Array.isArray(answerOptions) && answerOptions.length > 0
+      ? answerOptions.map((o: any) => String(o).trim().toUpperCase()).filter(Boolean)
+      : optionCount === 5
+      ? ['A', 'B', 'C', 'D', 'E']
+      : ['A', 'B', 'C', 'D'];
+    const validOptionSet = new Set(effectiveOptions);
 
-    const prompt = `Bu görsel bir öğrenci optik formudur (OMR Bubble Sheet) veya cevap anahtarıdır.
-Lütfen optik formdaki işaretlenmiş (doldurulmuş/karalanmış) baloncukları dikkatle tespit et.
+    const mimeMatch = imageBase64.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,/);
+    const mimeType = mimeMatch ? mimeMatch[1] : 'image/jpeg';
+    const base64Data = imageBase64.replace(/^data:image\/[a-zA-Z0-9.+-]+;base64,/, '');
+
+    const prompt = mode === 'answer-key'
+      ? `Bu görsel bir sınavın CEVAP ANAHTARI tablosu veya işaretlenmiş cevap formudur.
+Toplam 1'den ${qCount}'e kadar olan soruların doğru şıklarını (${effectiveOptions.join(', ')}) satır satır dikkatle oku.
+Kurallar:
+- Her soru numarası için doğru işaretlenen tek şıkkı "selected" alanına yaz (${effectiveOptions.join('/')}) ve "isBlank": false, "isMultiple": false yap.
+- Bir soru görünmüyorsa veya işaretli değilse "isBlank": true, "selected": "" yap.
+- Tahmin yürütme; sadece görselde açıkça görünen cevapları döndür.`
+      : `Bu görsel bir öğrenci optik cevap formudur (yayın/kitap optik bloğu, telefon çekimi veya A4 OMR formu olabilir).
+Fotoğraf eğik veya açılı olabilir; satır hizalarını ve soru numaralarını tek tek takip ederek sadece gerçekten karalanmış/doldurulmuş/işaretlenmiş şıkları oku.
 
 Gereken Bilgiler:
-1. Öğrenci No: Varsa kodlanmış öğrenci numarasını oku (yoksa veya boşsa "").
-2. Öğrenci Adı / Soyadı: Varsa el yazısı veya kodlanmış ismi oku (yoksa "").
-3. Kitapçık Türü: A, B, C veya D işaretlenmişse belirt (varsayılan "A").
-4. Sorular: Toplam ${questionCount} adet soru için işaretlenen şıkkı tespit et (Şıklar: ${answerOptions.join(', ')}).
-   - Eğer bir soruda tek bir şık karalanmışsa (örn: A, B, C, D veya E), o şıkkı "selected" olarak yaz.
-   - Eğer hiçbir şık işaretlenmemişse (boş bırakılmışsa), "selected" değerini null yap.
-   - Eğer birden fazla şık karalanmışsa, "selected" değerini null veya ilkini yapıp "isMultiple": true olarak işaretle.
-   - Güven skoru (confidence: 0.0 - 1.0 arası).
+1. studentNumber: Formda kodlanmış veya yazılı Öğrenci No / Optik No varsa oku (yoksa "").
+2. studentName: Formda yazılı Öğrenci Adı Soyadı varsa oku (yoksa "").
+3. bookletType: Kitapçık türü (${bookletOptions.join('/')}) işaretlenmişse belirt, belli değilse "A".
+4. answers: 1'den ${qCount}'e kadar her soru için:
+   - Tek bir şık (${effectiveOptions.join(', ')}) kalemle doldurulmuşsa/karalanmışsa: "selected" = o harf, "isBlank" = false, "isMultiple" = false.
+   - Hiçbir şık işaretlenmemişse (boş bırakılmışsa): "selected" = "", "isBlank" = true, "isMultiple" = false.
+   - Aynı satırda birden fazla şık işaretlenmişse: "selected" = "", "isBlank" = false, "isMultiple" = true.
+   - Çemberlerin içinde basılı duran şık harflerini işaretleme sanma; yalnızca içi doldurulmuş/karalanmış baloncuğu seç.
+   - Her soru için "confidence" (0.0 - 1.0) ver.`;
 
-Lütfen yalnızca geçerli JSON döndür.`;
-
-    const response = await ai.models.generateContent({
-      model: 'gemini-3.8-flash',
-      contents: [
-        {
-          inlineData: {
-            mimeType: 'image/jpeg',
-            data: base64Data,
-          },
-        },
-        { text: prompt },
-      ],
-      config: {
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            studentNumber: { type: Type.STRING, description: 'Öğrenci numarası' },
-            studentName: { type: Type.STRING, description: 'Öğrenci adı soyadı' },
-            bookletType: { type: Type.STRING, description: 'Kitapçık türü A, B, C veya D' },
-            answers: {
-              type: Type.ARRAY,
-              items: {
-                type: Type.OBJECT,
-                properties: {
-                  questionNumber: { type: Type.INTEGER },
-                  selected: { type: Type.STRING, nullable: true },
-                  isMultiple: { type: Type.BOOLEAN },
-                  confidence: { type: Type.NUMBER },
-                },
-                required: ['questionNumber', 'isMultiple'],
-              },
+    const schema = {
+      type: 'object',
+      properties: {
+        studentNumber: { type: 'string' },
+        studentName: { type: 'string' },
+        bookletType: { type: 'string' },
+        answers: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              questionNumber: { type: 'integer' },
+              selected: { type: 'string' },
+              isBlank: { type: 'boolean' },
+              isMultiple: { type: 'boolean' },
+              confidence: { type: 'number' },
             },
-            notes: { type: Type.STRING },
+            required: ['questionNumber', 'selected', 'isBlank', 'isMultiple'],
           },
-          required: ['answers', 'bookletType'],
         },
+        notes: { type: 'string' },
       },
+      required: ['answers', 'bookletType'],
+    };
+
+    const interaction = await ai.interactions.create({
+      model: 'gemini-helium',
+      input: [
+        {
+          type: 'image',
+          mime_type: mimeType,
+          data: base64Data,
+        },
+        {
+          type: 'text',
+          text: prompt,
+        },
+      ],
+      response_format: {
+        type: 'text',
+        mime_type: 'application/json',
+        schema,
+      },
+      generation_config: {
+        thinking_level: 'medium',
+      },
+      store: false,
     });
 
-    const parsed = JSON.parse(response.text || '{}');
-    return res.json({ success: true, data: parsed });
+    const rawText = interaction.output_text || '{}';
+    const parsed = JSON.parse(rawText);
+
+    const normalizedBooklet = bookletOptions.includes(String(parsed.bookletType || '').trim().toUpperCase())
+      ? String(parsed.bookletType).trim().toUpperCase()
+      : 'A';
+
+    const rawAnswers = Array.isArray(parsed.answers) ? parsed.answers : [];
+    const normalizedAnswers = rawAnswers
+      .filter((a: any) => a && Number.isInteger(Number(a.questionNumber)))
+      .map((a: any) => {
+        const qNum = Number(a.questionNumber);
+        const selRaw = String(a.selected || '').trim().toUpperCase();
+        const isMulti = Boolean(a.isMultiple);
+        const isBlank = Boolean(a.isBlank) || isMulti || !validOptionSet.has(selRaw);
+        return {
+          questionNumber: qNum,
+          selected: isBlank ? null : selRaw,
+          isBlank,
+          isMultiple: isMulti,
+          confidence: typeof a.confidence === 'number' ? a.confidence : isBlank ? 0.85 : 0.92,
+        };
+      });
+
+    return res.json({
+      success: true,
+      data: {
+        studentNumber: String(parsed.studentNumber || '').trim(),
+        studentName: String(parsed.studentName || '').trim(),
+        bookletType: normalizedBooklet,
+        answers: normalizedAnswers,
+        notes: typeof parsed.notes === 'string' ? parsed.notes : '',
+      },
+    });
   } catch (error: any) {
-    console.error('OMR AI analizi hatası:', error);
+    console.error('OMR AI analizi hatası:', error?.message || error);
     return res.status(500).json({
-      error: 'Optik okuma sırasında bir hata oluştu.',
+      error: 'Yapay zeka ile optik okuma sırasında bir hata oluştu.',
       useClientFallback: true,
     });
   }

@@ -1,9 +1,9 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { Exam, StudentResult } from '../types';
 import { evaluateStudentPaper, getStudentSectionStats } from '../lib/omrEngine';
 import { StorageService } from '../lib/storage';
 import { useToast } from './Toast';
-import { X, CheckCircle2, AlertCircle, HelpCircle, Save, Trash2, Printer, Layers } from 'lucide-react';
+import { X, CheckCircle2, AlertCircle, Save, Trash2, Printer, Layers, ZoomIn } from 'lucide-react';
 
 interface StudentDetailModalProps {
   isOpen: boolean;
@@ -24,12 +24,23 @@ export const StudentDetailModal: React.FC<StudentDetailModalProps> = ({
 }) => {
   const { showToast } = useToast();
 
-  if (!isOpen || !result) return null;
+  const [studentName, setStudentName] = useState(result?.studentName || '');
+  const [studentNumber, setStudentNumber] = useState(result?.studentNumber || '');
+  const [booklet, setBooklet] = useState(result?.booklet || 'A');
+  const [answers, setAnswers] = useState<Record<number, string | null>>({ ...(result?.answers || {}) });
+  const [isImageZoomed, setIsImageZoomed] = useState(false);
 
-  const [studentName, setStudentName] = useState(result.studentName);
-  const [studentNumber, setStudentNumber] = useState(result.studentNumber);
-  const [booklet, setBooklet] = useState(result.booklet);
-  const [answers, setAnswers] = useState<Record<number, string | null>>({ ...result.answers });
+  useEffect(() => {
+    if (result) {
+      setStudentName(result.studentName);
+      setStudentNumber(result.studentNumber);
+      setBooklet(result.booklet);
+      setAnswers({ ...result.answers });
+      setIsImageZoomed(false);
+    }
+  }, [result?.id, isOpen]);
+
+  if (!isOpen || !result) return null;
 
   const options = exam.optionCount === 5 ? ['A', 'B', 'C', 'D', 'E'] : ['A', 'B', 'C', 'D'];
   const bookletKey =
@@ -187,15 +198,27 @@ export const StudentDetailModal: React.FC<StudentDetailModalProps> = ({
         <div className="p-4 sm:p-6 grid grid-cols-1 md:grid-cols-12 gap-5 sm:gap-6 flex-1 min-h-0 overflow-y-auto">
           {/* Left: Scanned Optical Sheet Image / Preview */}
           <div className="md:col-span-5 space-y-3">
-            <span className="text-xs font-semibold text-slate-700 block">
-              Taranan Optik Form Görüntüsü
-            </span>
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-semibold text-slate-700 block">
+                Taranan Optik Form Görüntüsü
+              </span>
+              {result.imageUrl && (
+                <button
+                  type="button"
+                  onClick={() => setIsImageZoomed(true)}
+                  className="text-[11px] font-semibold text-indigo-600 hover:text-indigo-800 flex items-center gap-1 cursor-pointer"
+                >
+                  <ZoomIn className="w-3.5 h-3.5" /> Büyüt
+                </button>
+              )}
+            </div>
             <div className="bg-slate-100 border border-slate-300 rounded-lg p-2 flex items-center justify-center min-h-[300px] overflow-hidden">
               {result.imageUrl ? (
                 <img
                   src={result.imageUrl}
                   alt="Öğrenci Optik Kağıdı"
-                  className="max-h-[420px] w-auto object-contain rounded shadow-xs"
+                  onClick={() => setIsImageZoomed(true)}
+                  className="max-h-[420px] w-auto object-contain rounded shadow-xs cursor-zoom-in"
                 />
               ) : (
                 <div className="text-center text-slate-400 text-xs p-6">
@@ -459,6 +482,19 @@ export const StudentDetailModal: React.FC<StudentDetailModalProps> = ({
           </div>
         </div>
       </div>
+
+      {isImageZoomed && result.imageUrl && (
+        <div
+          onClick={() => setIsImageZoomed(false)}
+          className="fixed inset-0 z-[60] bg-slate-950/85 flex items-center justify-center p-4 cursor-zoom-out"
+        >
+          <img
+            src={result.imageUrl}
+            alt="Büyütülmüş Optik Form"
+            className="max-w-full max-h-[92vh] object-contain rounded-lg shadow-2xl bg-white"
+          />
+        </div>
+      )}
     </div>
   );
 };

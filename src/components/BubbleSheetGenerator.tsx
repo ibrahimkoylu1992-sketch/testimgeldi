@@ -43,15 +43,45 @@ export const BubbleSheetGenerator: React.FC = () => {
     showToast(`"${trimmed}" okulu eklendi ve seçildi.`, 'success');
   };
 
-  // Subject sections list (allows 1 or multiple subjects on the same sheet!)
-  const [sections, setSections] = useState<SheetSubjectSection[]>([
-    { id: 'sec_1', name: teacherBranches[0] || 'Matematik', questionCount: 20 },
-    { id: 'sec_2', name: teacherBranches[1] || 'Fen Bilimleri', questionCount: 20 },
-  ]);
+  const STANDARD_BRANCHES = [
+    'Matematik',
+    'Türkçe',
+    'Fen Bilimleri',
+    'Sosyal Bilgiler',
+    'T.C. İnkılap Tarihi',
+    'İngilizce',
+    'Din Kültürü',
+    'Fizik',
+    'Kimya',
+    'Biyoloji',
+    'Tarih',
+    'Coğrafya',
+    'Edebiyat',
+  ];
 
-  const [newSubjectName, setNewSubjectName] = useState(teacherBranches[2] || 'Türkçe');
+  const selectableBranches = Array.from(
+    new Set([...teacherBranches, ...STANDARD_BRANCHES])
+  );
+
+  // Subject sections list (allows 1 or multiple subjects on the same sheet!)
+  const [sections, setSections] = useState<SheetSubjectSection[]>(() => {
+    const firstBr = teacherBranches[0] || 'Matematik';
+    const secondBr = teacherBranches[1] || (firstBr === 'Fen Bilimleri' ? 'Matematik' : 'Fen Bilimleri');
+    return [
+      { id: 'sec_1', name: firstBr, questionCount: 20 },
+      { id: 'sec_2', name: secondBr, questionCount: 20 },
+    ];
+  });
+
+  const [newSubjectName, setNewSubjectName] = useState(selectableBranches[0] || 'Matematik');
   const [newSubjectCount, setNewSubjectCount] = useState(15);
   const [isAddingSection, setIsAddingSection] = useState(false);
+
+  useEffect(() => {
+    if (selectableBranches.length > 0 && !selectableBranches.includes(newSubjectName)) {
+      setNewSubjectName(selectableBranches[0]);
+    }
+  }, [teacherBranches.join('|')]);
 
   const options = optionCount === 5 ? ['A', 'B', 'C', 'D', 'E'] : ['A', 'B', 'C', 'D'];
   const booklets = ['A', 'B', 'C', 'D'];
@@ -312,14 +342,14 @@ export const BubbleSheetGenerator: React.FC = () => {
   };
 
   const handleAddSection = () => {
-    if (!newSubjectName.trim()) return;
+    const targetName = newSubjectName.trim() || selectableBranches[0] || 'Matematik';
     const newSec: SheetSubjectSection = {
       id: 'sec_' + Date.now(),
-      name: newSubjectName.trim(),
+      name: targetName,
       questionCount: Number(newSubjectCount) || 15,
     };
     setSections([...sections, newSec]);
-    setNewSubjectName('');
+    setNewSubjectName(selectableBranches[0] || 'Matematik');
     setIsAddingSection(false);
   };
 
@@ -638,7 +668,12 @@ export const BubbleSheetGenerator: React.FC = () => {
             {!isAddingSection && (
               <button
                 type="button"
-                onClick={() => setIsAddingSection(true)}
+                onClick={() => {
+                  if (!newSubjectName || !selectableBranches.includes(newSubjectName)) {
+                    setNewSubjectName(selectableBranches[0] || 'Matematik');
+                  }
+                  setIsAddingSection(true);
+                }}
                 className="px-3 py-1 bg-white border border-slate-300 hover:bg-indigo-50 text-indigo-700 font-semibold text-xs rounded-lg flex items-center gap-1 shadow-xs cursor-pointer"
               >
                 <Plus className="w-3.5 h-3.5" />
@@ -656,7 +691,7 @@ export const BubbleSheetGenerator: React.FC = () => {
                   onChange={(e) => setNewSubjectName(e.target.value)}
                   className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg text-xs bg-white font-medium"
                 >
-                  {teacherBranches.map((br) => (
+                  {selectableBranches.map((br) => (
                     <option key={br} value={br}>{br}</option>
                   ))}
                 </select>

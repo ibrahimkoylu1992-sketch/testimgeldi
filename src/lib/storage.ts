@@ -893,9 +893,15 @@ export const StorageService = {
     const exams = this.getExams().filter((e) => e.id !== id);
     localStorage.setItem(STORAGE_KEYS.EXAMS, JSON.stringify(exams));
 
-    const results = this.getAllResults().filter((r) => r.examId !== id);
-    localStorage.setItem(STORAGE_KEYS.RESULTS, JSON.stringify(results));
+    const allResults = this.getAllResults();
+    const removedResults = allResults.filter((r) => r.examId === id);
+    const remainingResults = allResults.filter((r) => r.examId !== id);
+    localStorage.setItem(STORAGE_KEYS.RESULTS, JSON.stringify(remainingResults));
+
     deleteRecordFromCloud('exams', id).catch(() => {});
+    removedResults.forEach((r) => {
+      deleteRecordFromCloud('results', r.id).catch(() => {});
+    });
   },
 
   // --- RESULTS ---
@@ -980,14 +986,15 @@ export const StorageService = {
 
   saveQuiz(quiz: QuizDocument): void {
     const list = this.getQuizzes();
-    const idx = list.findIndex((q) => q.id === quiz.id);
+    const updatedQuiz: QuizDocument = { ...quiz, updatedAt: new Date().toISOString() };
+    const idx = list.findIndex((q) => q.id === updatedQuiz.id);
     if (idx >= 0) {
-      list[idx] = { ...quiz, updatedAt: new Date().toISOString() };
+      list[idx] = updatedQuiz;
     } else {
-      list.unshift({ ...quiz, updatedAt: new Date().toISOString() });
+      list.unshift(updatedQuiz);
     }
     localStorage.setItem(STORAGE_KEYS.QUIZZES, JSON.stringify(list));
-    pushRecordToCloud('quizzes', quiz.id, quiz).catch(() => {});
+    pushRecordToCloud('quizzes', updatedQuiz.id, updatedQuiz).catch(() => {});
   },
 
   deleteQuiz(id: string): void {
@@ -1175,6 +1182,9 @@ export const StorageService = {
       }
 
       console.log('[Firebase Cloud Sync] Tüm koleksiyonlar Firestore ile senkronize edildi.');
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('testimgeldi:cloud-synced'));
+      }
     } catch (err) {
       console.warn('[Firebase Cloud Sync] Cloud sync warning:', err);
     }

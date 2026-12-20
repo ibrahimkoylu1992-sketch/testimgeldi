@@ -42,11 +42,13 @@ export const ExamListView: React.FC<ExamListViewProps> = ({
   const [selectedSubject, setSelectedSubject] = useState<string>('all');
   const [showAllExams, setShowAllExams] = useState(false);
 
-  // Filter exams by creator: Teachers only see their own exams!
-  const userExams = exams.filter((e) => {
-    if (isAdmin && showAllExams) return true;
-    return e.creatorId === currentUser?.id;
-  });
+  // Filter exams by creator and sort newest first
+  const userExams = exams
+    .filter((e) => {
+      if (isAdmin && showAllExams) return true;
+      return e.creatorId === currentUser?.id;
+    })
+    .sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime());
 
   const filteredExams = userExams.filter((e) => {
     const matchesSearch =
@@ -219,12 +221,18 @@ export const ExamListView: React.FC<ExamListViewProps> = ({
                 </h3>
 
                 {/* Metadata row */}
-                <div className="flex items-center gap-2 text-xs text-slate-500 mb-4">
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-500 mb-4">
                   <span>{exam.questionCount} Soru</span>
                   <span aria-hidden="true">·</span>
                   <span>{exam.optionCount} Şık</span>
                   <span aria-hidden="true">·</span>
                   <span>{exam.booklets.length} Kitapçık ({exam.booklets.map(b => b.booklet).join('/')})</span>
+                  {exam.createdAt && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span>{new Date(exam.createdAt).toLocaleDateString('tr-TR')}</span>
+                    </>
+                  )}
                 </div>
               </div>
 
