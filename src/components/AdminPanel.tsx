@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { StorageService, INITIAL_ADMIN_EMAIL } from '../lib/storage';
 import { hashPassword } from '../lib/password';
-import { User, Exam, SubscriptionRequest, UserRole } from '../types';
+import { User, Exam, StudentResult, SubscriptionRequest, UserRole } from '../types';
 import { useToast } from './Toast';
 import {
   Shield,
@@ -34,6 +34,9 @@ import {
   Trash2,
   Eye,
   EyeOff,
+  RefreshCw,
+  Image as ImageIcon,
+  ZoomIn,
 } from 'lucide-react';
 import { SupportTicket } from '../types/support';
 
@@ -79,7 +82,44 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
   const [userSearch, setUserSearch] = useState('');
   const [roleFilter, setRoleFilter] = useState<'all' | UserRole>('all');
+  const [examSearch, setExamSearch] = useState('');
+  const [syncingCloud, setSyncingCloud] = useState(false);
+  const [previewOpticalResult, setPreviewOpticalResult] = useState<{
+    result: StudentResult;
+    examTitle: string;
+    teacherName: string;
+    examObj: Exam;
+  } | null>(null);
   const [selectedTab, setSelectedTab] = useState<'requests' | 'users' | 'exams' | 'email-smtp' | 'tickets' | 'settings'>('requests');
+
+  const refreshAdminData = React.useCallback(() => {
+    setUsers(StorageService.getUsers());
+    setExams(StorageService.getExams());
+    setResults(StorageService.getAllResults());
+    setSubRequests(StorageService.getSubscriptionRequests());
+    setTickets(StorageService.getSupportTickets());
+  }, []);
+
+  React.useEffect(() => {
+    window.addEventListener('testimgeldi:cloud-synced', refreshAdminData);
+    StorageService.syncCloudToLocal().catch(() => {});
+    return () => {
+      window.removeEventListener('testimgeldi:cloud-synced', refreshAdminData);
+    };
+  }, [refreshAdminData]);
+
+  const handleManualCloudSync = async () => {
+    setSyncingCloud(true);
+    try {
+      await StorageService.syncCloudToLocal();
+      refreshAdminData();
+      showToast('Buluttaki güncel sınav ve optik form verileri yenilendi.', 'success');
+    } catch {
+      showToast('Bulut verileri yenilenirken hata oluştu.', 'error');
+    } finally {
+      setSyncingCloud(false);
+    }
+  };
 
   // SMTP Configuration State
   const [smtpProvider, setSmtpProvider] = useState<'gmail' | 'custom'>('custom');
@@ -876,48 +916,360 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           </div>
         )}
 
-        {/* TAB 3: EXAMS AUDIT */}
-        {selectedTab === 'exams' && (
-          <div className="p-4 sm:p-6">
-            <div className="space-y-3">
-              {exams.map((exam) => (
-                <div
-                  key={exam.id}
-                  onClick={() => onSelectExam(exam)}
-                  className="p-4 rounded-lg border border-slate-200 hover:border-indigo-400 transition-all flex flex-col sm:flex-row sm:items-center justify-between gap-3 cursor-pointer group bg-slate-50/40"
-                >
-                  <div className="min-w-0">
-                    <div className="flex flex-wrap items-center gap-2 mb-1">
-                      <span className="text-xs font-bold text-indigo-600 uppercase">
-                        {exam.subject} · {exam.gradeLevel}
-                      </span>
-                      <span className="text-xs text-slate-400">· Oluşturan: {exam.creatorName}</span>
-                    </div>
-                    <h4 className="font-bold text-slate-900 text-sm group-hover:text-indigo-600 truncate">
-                      {exam.title}
-                    </h4>
-                  </div>
+        {/* TAB 3: EXAMS & UPLOADED OPTICAL SHEETS AUDIT */}
+        {selectedTab === 'exams' && (() => {
+          const existingExamMap = new Map(exams.map((ex) => [ex.id, ex]));
 
-                  <div className="flex flex-wrap items-center justify-between sm:justify-end gap-4 sm:gap-6 text-xs text-slate-500 pt-2 sm:pt-0 border-t sm:border-t-0 border-slate-200/70 shrink-0">
-                    <div>
-                      <span>Kağıt:</span>{' '}
-                      <strong className="font-mono text-slate-800">{exam.totalPaperCount}</strong>
-                    </div>
-                    <div>
-                      <span>Soru:</span>{' '}
-                      <strong className="font-mono text-slate-800">{exam.questionCount}</strong>
-                    </div>
-                    <div>
-                      <span>Ortalama:</span>{' '}
-                      <strong className="font-mono text-emerald-700">{exam.averageScore}</strong>
-                    </div>
-                    <ArrowRight className="w-4 h-4 text-slate-400 group-hover:translate-x-1 transition-transform" />
+          // Reconstruct any orphaned results whose parent exam was deleted
+          const orphanGroups = new Map<string, StudentResult[]>();
+          results.forEach((r) => {
+            if (!existingExamMap.has(r.examId)) {
+              const list = orphanGroups.get(r.examId) || [];
+              list.push(r);
+              orphanGroups.set(r.examId, list);
+            }
+          });
+
+          const recoveredOrphanExams: Exam[] = Array.from(orphanGroups.entries()).map(([examId, orphanResults]) => {
+            const sample = orphanResults[0];
+            const evalItems = sample.evaluatedAnswers || [];
+            const answersA: Record<number, string> = {};
+            const questionPoints: Record<number, number> = {};
+            let maxQ = Math.max(
+              evalItems.length,
+              ...Object.keys(sample.answers || {}).map((k) => Number(k) || 0),
+              15
+            );
+            evalItems.forEach((ev) => {
+              if (ev.questionNumber > maxQ) maxQ = ev.questionNumber;
+              if (ev.correctOption && ev.correctOption !== '-') {
+                answersA[ev.questionNumber] = ev.correctOption;
+              }
+              if (ev.pointsEarned > 0) {
+                questionPoints[ev.questionNumber] = ev.pointsEarned;
+              }
+            });
+            // Fallback: copy student answers if correctOption absent
+            for (let q = 1; q <= maxQ; q++) {
+              if (!answersA[q] && sample.answers?.[q]) {
+                answersA[q] = String(sample.answers[q]);
+              }
+              if (!questionPoints[q]) {
+                questionPoints[q] = parseFloat((100 / maxQ).toFixed(2));
+              }
+            }
+
+            const matchedSchool = sample.school || 'Okul Belirtilmedi';
+            const matchedTeacher = users.find(
+              (u) =>
+                (u.role === 'teacher' || u.role === 'admin' || u.role === 'superadmin') &&
+                ((u.school && u.school.toLowerCase() === matchedSchool.toLowerCase()) ||
+                  u.customSchools?.some((s) => s.toLowerCase() === matchedSchool.toLowerCase()))
+            );
+            const subjectName = evalItems[0]?.subjectName || 'Matematik';
+            const totalScoreSum = orphanResults.reduce((s, x) => s + (x.totalScore || 0), 0);
+            const maxScore = Math.max(...orphanResults.map((x) => x.totalScore || 0));
+
+            return {
+              id: examId,
+              title: `${matchedSchool} · Kurtarılan ${subjectName} Sınavı (${orphanResults.length} Optik Kağıt)`,
+              subject: subjectName,
+              gradeLevel: matchedTeacher?.gradeLevel || '8. Sınıf',
+              school: matchedSchool,
+              creatorId: matchedTeacher?.id || currentUser?.id || 'user_superadmin_admin',
+              creatorName: matchedTeacher?.name || 'Öğretmen',
+              createdAt: sample.scannedAt || new Date().toISOString(),
+              questionCount: maxQ,
+              optionCount: 4,
+              booklets: [{ booklet: sample.booklet || 'A', answers: answersA }],
+              scoringType: 'equal',
+              questionPoints,
+              penalty: 'none',
+              penaltyMode: 'fractional',
+              totalPaperCount: orphanResults.length,
+              averageScore: parseFloat((totalScoreSum / orphanResults.length).toFixed(1)),
+              highestScore: parseFloat(maxScore.toFixed(1)),
+            };
+          });
+
+          const restoreAndOpenExam = (examObj: Exam, isOrphan: boolean) => {
+            if (isOrphan) {
+              StorageService.saveExam(examObj);
+              refreshAdminData();
+              showToast(`"${examObj.title}" sınav listesine kalıcı olarak geri getirildi.`, 'success');
+            }
+            onSelectExam(examObj);
+          };
+
+          const q = examSearch.trim().toLowerCase();
+          const allCombinedExams: Array<{ exam: Exam; isOrphan: boolean }> = [
+            ...recoveredOrphanExams.map((exam) => ({ exam, isOrphan: true })),
+            ...exams
+              .slice()
+              .sort((a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime())
+              .map((exam) => ({ exam, isOrphan: false })),
+          ].filter(({ exam }) => {
+            if (!q) return true;
+            return (
+              exam.title.toLowerCase().includes(q) ||
+              exam.subject.toLowerCase().includes(q) ||
+              exam.creatorName.toLowerCase().includes(q) ||
+              (exam.school && exam.school.toLowerCase().includes(q)) ||
+              exam.id.toLowerCase().includes(q)
+            );
+          });
+
+          const uploadedOpticalForms = results
+            .filter((r) => Boolean(r.imageUrl))
+            .slice()
+            .sort((a, b) => new Date(b.scannedAt || 0).getTime() - new Date(a.scannedAt || 0).getTime())
+            .map((r) => {
+              const parentExam =
+                existingExamMap.get(r.examId) || recoveredOrphanExams.find((o) => o.id === r.examId);
+              return {
+                result: r,
+                exam: parentExam,
+                isOrphan: !existingExamMap.has(r.examId),
+              };
+            })
+            .filter(({ result: r, exam: ex }) => {
+              if (!q) return true;
+              return (
+                r.studentName.toLowerCase().includes(q) ||
+                r.studentNumber.toLowerCase().includes(q) ||
+                (r.school && r.school.toLowerCase().includes(q)) ||
+                (ex?.title && ex.title.toLowerCase().includes(q)) ||
+                (ex?.creatorName && ex.creatorName.toLowerCase().includes(q))
+              );
+            });
+
+          return (
+            <div className="p-4 sm:p-6 space-y-6">
+              {/* Top filter & cloud sync bar */}
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="relative flex-1 max-w-md">
+                  <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+                  <input
+                    type="text"
+                    value={examSearch}
+                    onChange={(e) => setExamSearch(e.target.value)}
+                    placeholder="Öğretmen (ör. Baran), okul, sınav veya öğrenci ara..."
+                    className="w-full pl-9 pr-3 py-2 text-xs border border-slate-300 rounded-lg bg-white"
+                  />
+                </div>
+                <button
+                  type="button"
+                  onClick={handleManualCloudSync}
+                  disabled={syncingCloud}
+                  className="px-3.5 py-2 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${syncingCloud ? 'animate-spin' : ''}`} />
+                  <span>{syncingCloud ? 'Yenileniyor...' : 'Buluttan Yenile'}</span>
+                </button>
+              </div>
+
+              {/* Recovered orphan exam alert */}
+              {recoveredOrphanExams.length > 0 && (
+                <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-300 text-xs text-amber-950 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div>
+                    <strong className="block font-bold">
+                      Silinmiş Sınava Ait {recoveredOrphanExams.length} Kurtarılmış Sınav / Optik Form Bulundu
+                    </strong>
+                    <span className="text-[11px] text-amber-900">
+                      Sınav kaydı silinse bile taranan öğrenci optik formları bulutta korunmuştur. Aşağıdan inceleyebilir veya "Kalıcı Geri Getir" ile sınav listesine yeniden ekleyebilirsiniz.
+                    </span>
                   </div>
                 </div>
-              ))}
+              )}
+
+              {/* Uploaded Student Optical Sheet Images Gallery */}
+              <div className="space-y-3">
+                <div className="flex items-center justify-between">
+                  <h3 className="text-xs font-bold uppercase tracking-wider text-slate-700 flex items-center gap-1.5">
+                    <ImageIcon className="w-4 h-4 text-indigo-600" />
+                    <span>Yüklenen Öğrenci Optik Formları ({uploadedOpticalForms.length})</span>
+                  </h3>
+                  <span className="text-[11px] text-slate-400">En yeni taramalar üstte</span>
+                </div>
+
+                {uploadedOpticalForms.length === 0 ? (
+                  <div className="p-6 text-center text-xs text-slate-400 border border-dashed border-slate-200 rounded-xl">
+                    Aramanızla eşleşen görselli öğrenci optik formu bulunamadı.
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+                    {uploadedOpticalForms.map(({ result: r, exam: parentExam, isOrphan }) => (
+                      <div
+                        key={r.id}
+                        className={`rounded-xl border p-3 flex gap-3 items-start transition-all ${
+                          isOrphan
+                            ? 'bg-amber-50/50 border-amber-300'
+                            : 'bg-white border-slate-200 hover:border-indigo-300'
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() =>
+                            parentExam &&
+                            setPreviewOpticalResult({
+                              result: r,
+                              examTitle: parentExam.title,
+                              teacherName: parentExam.creatorName,
+                              examObj: parentExam,
+                            })
+                          }
+                          className="w-16 h-22 rounded-lg border border-slate-300 bg-slate-100 overflow-hidden shrink-0 relative group cursor-pointer"
+                          title="Optik Formu Büyüt"
+                        >
+                          <img
+                            src={r.imageUrl}
+                            alt={r.studentName}
+                            className="w-full h-full object-cover"
+                          />
+                          <div className="absolute inset-0 bg-slate-900/40 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center text-white">
+                            <ZoomIn className="w-4 h-4" />
+                          </div>
+                        </button>
+
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <div className="flex items-center justify-between gap-1">
+                            <span className="font-bold text-xs text-slate-900 truncate">
+                              {r.studentName}
+                            </span>
+                            <span className="text-[11px] font-mono font-bold text-indigo-700 shrink-0">
+                              {r.totalScore} P
+                            </span>
+                          </div>
+                          <div className="text-[11px] text-slate-600 truncate">
+                            Öğrt: <strong>{parentExam?.creatorName || 'Bilinmiyor'}</strong> · Okul:{' '}
+                            <span className="font-medium">{r.school || parentExam?.school || '-'}</span>
+                          </div>
+                          <div className="text-[10px] text-slate-500 font-mono">
+                            No: {r.studentNumber} · {r.correctCount}D {r.wrongCount}Y ·{' '}
+                            {new Date(r.scannedAt).toLocaleDateString('tr-TR')}
+                          </div>
+                          {isOrphan && (
+                            <span className="inline-block text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-200/80 text-amber-950">
+                              Kurtarılan Kağıt (Silinmiş Sınav)
+                            </span>
+                          )}
+                          <div className="flex items-center gap-1.5 pt-1">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                parentExam &&
+                                setPreviewOpticalResult({
+                                  result: r,
+                                  examTitle: parentExam.title,
+                                  teacherName: parentExam.creatorName,
+                                  examObj: parentExam,
+                                })
+                              }
+                              className="px-2 py-1 text-[11px] font-semibold bg-slate-100 hover:bg-slate-200 text-slate-800 rounded cursor-pointer"
+                            >
+                              Formu Gör
+                            </button>
+                            {parentExam && (
+                              <button
+                                type="button"
+                                onClick={() => restoreAndOpenExam(parentExam, isOrphan)}
+                                className="px-2 py-1 text-[11px] font-semibold bg-indigo-600 hover:bg-indigo-700 text-white rounded cursor-pointer"
+                              >
+                                {isOrphan ? 'Geri Getir & Aç' : 'Sınavı Aç'}
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Exams List */}
+              <div className="space-y-3 pt-2 border-t border-slate-200">
+                <h3 className="text-xs font-bold uppercase tracking-wider text-slate-700">
+                  Sınav Listesi ({allCombinedExams.length})
+                </h3>
+                {allCombinedExams.map(({ exam, isOrphan }) => {
+                  const liveResults = results.filter((r) => r.examId === exam.id);
+                  const livePaperCount = liveResults.length;
+                  const liveAvg =
+                    livePaperCount > 0
+                      ? parseFloat(
+                          (
+                            liveResults.reduce((sum, r) => sum + (r.totalScore || 0), 0) /
+                            livePaperCount
+                          ).toFixed(1)
+                        )
+                      : exam.averageScore;
+
+                  return (
+                    <div
+                      key={exam.id}
+                      onClick={() => restoreAndOpenExam(exam, isOrphan)}
+                      className={`p-4 rounded-lg border transition-all flex flex-col sm:flex-row sm:items-center justify-between gap-3 cursor-pointer group ${
+                        isOrphan
+                          ? 'border-amber-300 bg-amber-50/50 hover:border-amber-500'
+                          : 'border-slate-200 bg-slate-50/40 hover:border-indigo-400'
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-2 mb-1">
+                          <span className="text-xs font-bold text-indigo-600 uppercase">
+                            {exam.subject} · {exam.gradeLevel}
+                          </span>
+                          <span className="text-xs text-slate-500">
+                            · Oluşturan: <strong>{exam.creatorName}</strong>
+                            {exam.school ? ` (${exam.school})` : ''}
+                          </span>
+                          {isOrphan && (
+                            <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-amber-200 text-amber-950">
+                              Silinmiş Sınavdan Kurtarıldı
+                            </span>
+                          )}
+                        </div>
+                        <h4 className="font-bold text-slate-900 text-sm group-hover:text-indigo-600 truncate">
+                          {exam.title}
+                        </h4>
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between sm:justify-end gap-4 sm:gap-5 text-xs text-slate-500 pt-2 sm:pt-0 border-t sm:border-t-0 border-slate-200/70 shrink-0">
+                        <div>
+                          <span>Kağıt:</span>{' '}
+                          <strong className="font-mono text-slate-800">{livePaperCount}</strong>
+                        </div>
+                        <div>
+                          <span>Soru:</span>{' '}
+                          <strong className="font-mono text-slate-800">{exam.questionCount}</strong>
+                        </div>
+                        <div>
+                          <span>Ortalama:</span>{' '}
+                          <strong className="font-mono text-emerald-700">{liveAvg}</strong>
+                        </div>
+                        {isOrphan && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              StorageService.saveExam(exam);
+                              refreshAdminData();
+                              showToast('Sınav listesine kalıcı olarak geri getirildi!', 'success');
+                            }}
+                            className="px-2.5 py-1 bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-bold rounded cursor-pointer"
+                          >
+                            Kalıcı Geri Getir
+                          </button>
+                        )}
+                        <ArrowRight className="w-4 h-4 text-slate-400 group-hover:translate-x-1 transition-transform" />
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
             </div>
-          </div>
-        )}
+          );
+        })()}
 
         {/* TAB: EMAIL & SMTP SETTINGS */}
         {selectedTab === 'email-smtp' && (
@@ -1724,6 +2076,49 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Optical Form Full-Size Preview Modal */}
+      {previewOpticalResult && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-xs"
+          onClick={() => setPreviewOpticalResult(null)}
+        >
+          <div
+            className="bg-white rounded-2xl shadow-2xl border border-slate-200 max-w-3xl w-full max-h-[92vh] flex flex-col overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between bg-slate-50">
+              <div className="min-w-0">
+                <h3 className="font-bold text-slate-900 text-sm truncate">
+                  {previewOpticalResult.result.studentName} (No: {previewOpticalResult.result.studentNumber})
+                </h3>
+                <p className="text-[11px] text-slate-500 truncate">
+                  {previewOpticalResult.examTitle} · Öğretmen: {previewOpticalResult.teacherName} · Puan:{' '}
+                  {previewOpticalResult.result.totalScore}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPreviewOpticalResult(null)}
+                className="text-slate-400 hover:text-slate-700 p-1.5 rounded-lg cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <div className="p-4 overflow-y-auto bg-slate-100 flex items-center justify-center flex-1">
+              {previewOpticalResult.result.imageUrl ? (
+                <img
+                  src={previewOpticalResult.result.imageUrl}
+                  alt={previewOpticalResult.result.studentName}
+                  className="max-h-[72vh] w-auto object-contain rounded-lg shadow-md bg-white"
+                />
+              ) : (
+                <div className="text-xs text-slate-500 py-12">Görsel mevcut değil.</div>
+              )}
+            </div>
           </div>
         </div>
       )}
