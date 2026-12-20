@@ -282,7 +282,6 @@ export const TestSheetPaper: React.FC<TestSheetPaperProps> = ({
         style={{
           width: '210mm',
           minHeight: '297mm',
-          height: '297mm',
           padding: '12mm 14mm',
           boxSizing: 'border-box',
           pageBreakAfter: isLastPage ? 'auto' : 'always',

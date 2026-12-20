@@ -684,7 +684,7 @@ export function computeItemAnalysis(exam: Exam, results: StudentResult[]): ItemA
   const options = exam.optionCount === 5 ? ['A', 'B', 'C', 'D', 'E'] : ['A', 'B', 'C', 'D'];
 
   for (let q = 1; q <= exam.questionCount; q++) {
-    const defaultCorrect = standardKey[q] || 'A';
+    const defaultCorrect = standardKey[q] || '-';
     let correctCount = 0;
     let wrongCount = 0;
     let blankCount = 0;
@@ -763,7 +763,7 @@ export function parseAnswerKeyInput(text: string, questionCount: number): Record
     return result;
   }
 
-  const regex = /(\d+)\s*[-:.)\s]\s*([A-Ea-e])/g;
+  const regex = /(\d+)\s*[-:.)\s]*([A-Ea-e])/g;
   let match;
   while ((match = regex.exec(clean)) !== null) {
     const qNum = parseInt(match[1], 10);

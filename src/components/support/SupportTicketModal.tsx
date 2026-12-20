@@ -1,6 +1,7 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { SupportTicket, SupportTicketCategory } from '../../types/support';
 import { StorageService } from '../../lib/storage';
+import { compressImageFileToDataUrl } from '../../lib/omrEngine';
 import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../Toast';
 import {
@@ -40,10 +41,19 @@ export const SupportTicketModal: React.FC<SupportTicketModalProps> = ({
   const [attachmentName, setAttachmentName] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
+  useEffect(() => {
+    if (isOpen) {
+      setCategory(defaultCategory);
+      if (defaultTitle) setTitle(defaultTitle);
+      if (currentUser?.email) setEmail((prev) => prev || currentUser.email);
+    }
+  }, [isOpen, defaultCategory, defaultTitle, currentUser?.email]);
+
   if (!isOpen) return null;
 
-  const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
 
     if (file.size > 8 * 1024 * 1024) {
@@ -51,14 +61,35 @@ export const SupportTicketModal: React.FC<SupportTicketModalProps> = ({
       return;
     }
 
-    setAttachmentName(file.name);
+    try {
+      if (file.type.startsWith('image/')) {
+        const compressed = await compressImageFileToDataUrl(file, 1280, 0.78);
+        if (compressed.length > 750 * 1024) {
+          const smaller = await compressImageFileToDataUrl(file, 960, 0.65);
+          setAttachmentDataUrl(smaller);
+        } else {
+          setAttachmentDataUrl(compressed);
+        }
+        setAttachmentName(file.name);
+        showToast('Ekran görüntüsü optimize edilerek eklendi.', 'success');
+        return;
+      }
 
-    const reader = new FileReader();
-    reader.onload = (event) => {
-      setAttachmentDataUrl(event.target?.result as string);
-      showToast('Ekli dosya / ekran görüntüsü yüklendi.', 'success');
-    };
-    reader.readAsDataURL(file);
+      if (file.size > 650 * 1024) {
+        showToast('Görsel dışındaki PDF/belgeler en fazla 650 KB olabilir.', 'error');
+        return;
+      }
+
+      setAttachmentName(file.name);
+      const reader = new FileReader();
+      reader.onload = (event) => {
+        setAttachmentDataUrl(event.target?.result as string);
+        showToast('Ekli dosya yüklendi.', 'success');
+      };
+      reader.readAsDataURL(file);
+    } catch {
+      showToast('Ekli dosya hazırlanırken bir hata oluştu.', 'error');
+    }
   };
 
   const handleSubmit = (e: React.FormEvent) => {

@@ -91,7 +91,7 @@ export const SAMPLE_QUESTION_BANK: BankQuestion[] = [
 
 olduğuna göre, y sayısı x sayısının kaç katıdır?`,
     optionsCount: 4,
-    correctAnswer: 'A',
+    correctAnswer: 'C',
     options: [
       { key: 'A', text: '2²' },
       { key: 'B', text: '2¹' },

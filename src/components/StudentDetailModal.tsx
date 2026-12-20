@@ -48,13 +48,20 @@ export const StudentDetailModal: React.FC<StudentDetailModalProps> = ({
 
   const hasSections = exam.sections && exam.sections.length > 0;
 
-  // Compute live section stats based on current answers
+  // Compute live score, net, counts and section stats based on current edited answers/booklet
   const liveResult: StudentResult = {
-    ...result,
-    studentName,
-    studentNumber,
-    booklet,
-    answers,
+    ...evaluateStudentPaper(
+      exam,
+      studentNumber,
+      studentName,
+      booklet,
+      answers,
+      result.imageUrl,
+      result.confidenceScore,
+      result.school || exam.school
+    ),
+    id: result.id,
+    scannedAt: result.scannedAt,
   };
 
   // Handle manual answer override
@@ -129,31 +136,31 @@ export const StudentDetailModal: React.FC<StudentDetailModalProps> = ({
           <div>
             <span className="text-slate-500 block text-[11px]">Genel Toplam Puan</span>
             <span className="font-bold text-slate-900 text-sm font-mono tabular-nums">
-              {result.totalScore}
+              {liveResult.totalScore}
             </span>
           </div>
           <div>
             <span className="text-slate-500 block text-[11px]">Genel Net</span>
             <span className="font-bold text-indigo-700 text-sm font-mono tabular-nums">
-              {result.netScore}
+              {liveResult.netScore}
             </span>
           </div>
           <div>
             <span className="text-slate-500 block text-[11px]">Doğru</span>
             <span className="font-bold text-emerald-600 text-sm font-mono tabular-nums">
-              {result.correctCount}
+              {liveResult.correctCount}
             </span>
           </div>
           <div>
             <span className="text-slate-500 block text-[11px]">Yanlış</span>
             <span className="font-bold text-rose-600 text-sm font-mono tabular-nums">
-              {result.wrongCount}
+              {liveResult.wrongCount}
             </span>
           </div>
           <div>
             <span className="text-slate-500 block text-[11px]">Boş</span>
             <span className="font-bold text-slate-600 text-sm font-mono tabular-nums">
-              {result.blankCount}
+              {liveResult.blankCount}
             </span>
           </div>
         </div>
@@ -297,10 +304,10 @@ export const StudentDetailModal: React.FC<StudentDetailModalProps> = ({
                         const inSecNum = rIdx + 1;
                         const start = sec.startIndex ?? (sec.questionStart - 1);
                         const globalQNum = start + rIdx + 1;
-                        const studentAns = answers[globalQNum] || null;
-                        const correctAns = bookletKey[globalQNum] || 'A';
+                        const studentAns = answers[globalQNum]?.toUpperCase() || null;
+                        const correctAns = bookletKey[globalQNum]?.toUpperCase() || '';
                         const isBlank = studentAns === null;
-                        const isCorrect = !isBlank && studentAns === correctAns;
+                        const isCorrect = !isBlank && correctAns !== '' && studentAns === correctAns;
 
                         return (
                           <div
@@ -318,7 +325,7 @@ export const StudentDetailModal: React.FC<StudentDetailModalProps> = ({
                                 {inSecNum}.
                               </span>
                               <span className="text-[10px] text-slate-400">
-                                (Doğru: <strong className="text-slate-700">{correctAns}</strong>)
+                                (Doğru: <strong className="text-slate-700">{correctAns || '-'}</strong>)
                               </span>
                               <span className="text-[9px] font-mono text-slate-400">
                                 #{globalQNum}
@@ -374,10 +381,10 @@ export const StudentDetailModal: React.FC<StudentDetailModalProps> = ({
                 <div className="divide-y divide-slate-100">
                   {Array.from({ length: exam.questionCount }).map((_, i) => {
                     const qNum = i + 1;
-                    const studentAns = answers[qNum] || null;
-                    const correctAns = bookletKey[qNum] || 'A';
+                    const studentAns = answers[qNum]?.toUpperCase() || null;
+                    const correctAns = bookletKey[qNum]?.toUpperCase() || '';
                     const isBlank = studentAns === null;
-                    const isCorrect = !isBlank && studentAns === correctAns;
+                    const isCorrect = !isBlank && correctAns !== '' && studentAns === correctAns;
 
                     return (
                       <div
@@ -395,7 +402,7 @@ export const StudentDetailModal: React.FC<StudentDetailModalProps> = ({
                             {qNum}.
                           </span>
                           <span className="text-[11px] text-slate-400">
-                            (Doğru: <strong className="text-slate-700">{correctAns}</strong>)
+                            (Doğru: <strong className="text-slate-700">{correctAns || '-'}</strong>)
                           </span>
                         </div>
 

@@ -145,7 +145,7 @@ export const ExamCreatorModal: React.FC<ExamCreatorModalProps> = ({
     };
     const updated = [...sections, newSec];
     setSections(updated);
-    setNewSecName('');
+    setNewSecName(multiSubjectBranchOptions[0] || 'Matematik');
     setShowAddSectionRow(false);
     handleQuestionCountChange(updated.reduce((s, x) => s + x.questionCount, 0));
   };
@@ -237,6 +237,7 @@ export const ExamCreatorModal: React.FC<ExamCreatorModalProps> = ({
         ...parsed,
       },
     }));
+    setQuickTextInput('');
 
     showToast(`Kitapçık ${activeBooklet} için ${count} soru cevabı uygulandı.`, 'success');
   };
@@ -418,9 +419,11 @@ export const ExamCreatorModal: React.FC<ExamCreatorModalProps> = ({
     onClose();
   };
 
-  const totalCustomScore = Object.values(customPoints)
-    .slice(0, questionCount)
-    .reduce((sum, val) => sum + (Number(val) || 0), 0);
+  const defaultQuestionPoint = totalQuestionsEffective > 0 ? parseFloat((100 / totalQuestionsEffective).toFixed(1)) : 0;
+  const totalCustomScore = Array.from({ length: totalQuestionsEffective }).reduce<number>((sum, _, i) => {
+    const qNum = i + 1;
+    return sum + (Number(customPoints[qNum] ?? defaultQuestionPoint) || 0);
+  }, 0);
 
   return (
     <div className="fixed inset-0 z-50 flex items-start sm:items-center justify-center p-2 sm:p-4 bg-slate-900/50 backdrop-blur-xs no-print overflow-y-auto">
@@ -911,7 +914,7 @@ export const ExamCreatorModal: React.FC<ExamCreatorModalProps> = ({
                   className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg bg-white"
                 >
                   <option value="equal">
-                    Eşit Dağılım (100 / {questionCount} = {(100 / questionCount).toFixed(1)} Puan)
+                    Eşit Dağılım (100 / {totalQuestionsEffective} = {(100 / (totalQuestionsEffective || 1)).toFixed(1)} Puan)
                   </option>
                   <option value="custom">Soru Bazlı Özel Puan Belirleme</option>
                 </select>
@@ -1017,7 +1020,7 @@ export const ExamCreatorModal: React.FC<ExamCreatorModalProps> = ({
                   </span>
                 </div>
                 <div className="grid grid-cols-5 sm:grid-cols-10 gap-1.5 max-h-36 overflow-y-auto p-1 bg-white rounded border border-slate-200">
-                  {Array.from({ length: questionCount }).map((_, i) => {
+                  {Array.from({ length: totalQuestionsEffective }).map((_, i) => {
                     const qNum = i + 1;
                     return (
                       <div key={qNum} className="text-center p-1 bg-slate-50 rounded border border-slate-100">
@@ -1026,7 +1029,7 @@ export const ExamCreatorModal: React.FC<ExamCreatorModalProps> = ({
                           type="number"
                           step="0.5"
                           min="0"
-                          value={customPoints[qNum] ?? 5}
+                          value={customPoints[qNum] ?? defaultQuestionPoint}
                           onChange={(e) =>
                             setCustomPoints({
                               ...customPoints,
@@ -1087,7 +1090,10 @@ export const ExamCreatorModal: React.FC<ExamCreatorModalProps> = ({
                   <div className="flex rounded-lg border border-slate-300 p-0.5 bg-slate-50">
                     <button
                       type="button"
-                      onClick={() => setActiveBooklet('A')}
+                      onClick={() => {
+                        setActiveBooklet('A');
+                        setQuickTextInput('');
+                      }}
                       className={`px-2.5 py-0.5 text-xs font-bold rounded cursor-pointer ${
                         activeBooklet === 'A' ? 'bg-indigo-600 text-white' : 'text-slate-600'
                       }`}
@@ -1096,7 +1102,10 @@ export const ExamCreatorModal: React.FC<ExamCreatorModalProps> = ({
                     </button>
                     <button
                       type="button"
-                      onClick={() => setActiveBooklet('B')}
+                      onClick={() => {
+                        setActiveBooklet('B');
+                        setQuickTextInput('');
+                      }}
                       className={`px-2.5 py-0.5 text-xs font-bold rounded cursor-pointer ${
                         activeBooklet === 'B' ? 'bg-indigo-600 text-white' : 'text-slate-600'
                       }`}

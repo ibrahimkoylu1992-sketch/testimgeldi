@@ -65,6 +65,18 @@ export const OMRScannerModal: React.FC<OMRScannerModalProps> = ({
     }
   }, [isCameraActive, activeTab]);
 
+  // Stop camera if modal is closed externally while mounted
+  React.useEffect(() => {
+    if (!isOpen && mediaStreamRef.current) {
+      mediaStreamRef.current.getTracks().forEach((t) => t.stop());
+      mediaStreamRef.current = null;
+      if (videoRef.current) {
+        videoRef.current.srcObject = null;
+      }
+      setIsCameraActive(false);
+    }
+  }, [isOpen]);
+
   // Clean up stream on unmount
   React.useEffect(() => {
     return () => {
@@ -462,7 +474,7 @@ export const OMRScannerModal: React.FC<OMRScannerModalProps> = ({
                   ref={fileInputRef}
                   type="file"
                   multiple
-                  accept="image/jpeg,image/png"
+                  accept="image/*"
                   onChange={handleFilesSelected}
                   className="hidden"
                 />

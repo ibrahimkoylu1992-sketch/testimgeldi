@@ -249,6 +249,7 @@ export const PdfQuestionCropperModal: React.FC<PdfQuestionCropperModalProps> = (
   // File Upload Handler (PDF or Image)
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
 
     setCropBox(null);
@@ -378,8 +379,10 @@ export const PdfQuestionCropperModal: React.FC<PdfQuestionCropperModalProps> = (
       clientY = e.clientY;
     }
 
-    const x = Math.max(0, Math.min(canvas.width, clientX - rect.left));
-    const y = Math.max(0, Math.min(canvas.height, clientY - rect.top));
+    const scaleX = rect.width > 0 ? canvas.width / rect.width : 1;
+    const scaleY = rect.height > 0 ? canvas.height / rect.height : 1;
+    const x = Math.max(0, Math.min(canvas.width, (clientX - rect.left) * scaleX));
+    const y = Math.max(0, Math.min(canvas.height, (clientY - rect.top) * scaleY));
 
     return { x, y };
   };

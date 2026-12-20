@@ -64,7 +64,7 @@ export const DEFAULT_SAMPLE_QUIZ: QuizDocument = {
         { key: 'C', text: '8' },
         { key: 'D', text: '9' },
       ],
-      correctAnswer: 'B',
+      correctAnswer: 'C',
       points: 20,
       topic: 'Aralarında Asal Sayılar',
       explanation: 'x = 3 olursa 33 ve 43 olur. 33 ve 43 aralarında asaldır. Diğer seçenekleri incelersek x=8 için 38 ve 48 çift sayı olup aralarında asal değildir.',

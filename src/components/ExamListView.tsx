@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { Exam } from '../types';
-import { StorageService } from '../lib/storage';
+import { StorageService, DEFAULT_EXAMS } from '../lib/storage';
 import { useToast } from './Toast';
 import {
   Plus,
@@ -68,11 +68,29 @@ export const ExamListView: React.FC<ExamListViewProps> = ({
   };
 
   const handleResetDemo = () => {
-    if (window.confirm('Demo verileri baştan yüklemek istiyor musunuz?')) {
-      StorageService.resetDemoData();
-      showToast('Demo veriler sıfırlandı.', 'success');
-      onRefreshExams();
-    }
+    const template = DEFAULT_EXAMS[0];
+    if (!template) return;
+    const clonedExam: Exam = {
+      ...template,
+      id: 'exam_demo_' + Date.now(),
+      title: `${template.title} (Örnek)`,
+      creatorId: currentUser?.id || template.creatorId,
+      creatorName: currentUser?.name || template.creatorName,
+      school: currentUser?.school || template.school,
+      createdAt: new Date().toISOString(),
+      totalPaperCount: 0,
+      averageScore: 0,
+      highestScore: 0,
+      booklets: template.booklets.map((b) => ({
+        booklet: b.booklet,
+        answers: { ...b.answers },
+      })),
+      questionPoints: { ...template.questionPoints },
+      sections: template.sections ? template.sections.map((s) => ({ ...s })) : undefined,
+    };
+    StorageService.saveExam(clonedExam);
+    showToast('Örnek sınav hesabınıza eklendi.', 'success');
+    onRefreshExams();
   };
 
   const subjects = ['all', ...Array.from(new Set(userExams.map((e) => e.subject)))];

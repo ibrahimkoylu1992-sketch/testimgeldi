@@ -20,6 +20,101 @@ export const StudentReportCardModal: React.FC<StudentReportCardModalProps> = ({
   if (!isOpen || !result) return null;
 
   const handlePrint = () => {
+    try {
+      const printableElem = document.getElementById('printable-student-report-card');
+      if (!printableElem) {
+        window.print();
+        return;
+      }
+
+      const printIframe = document.createElement('iframe');
+      printIframe.style.position = 'fixed';
+      printIframe.style.right = '0';
+      printIframe.style.bottom = '0';
+      printIframe.style.width = '0';
+      printIframe.style.height = '0';
+      printIframe.style.border = '0';
+      document.body.appendChild(printIframe);
+
+      const doc = printIframe.contentWindow?.document;
+      if (doc) {
+        const headStyleTags = Array.from(
+          document.querySelectorAll('head style, head link[rel="stylesheet"]')
+        )
+          .map((el) => el.outerHTML)
+          .join('\n');
+
+        doc.open();
+        doc.write(`
+          <!DOCTYPE html>
+          <html lang="tr">
+            <head>
+              <base href="${window.location.origin}/" />
+              <title>${result.studentName} - Sınav Sonuç Belgesi</title>
+              <meta charset="utf-8" />
+              ${headStyleTags}
+              <style>
+                @page { size: A4 portrait; margin: 10mm; }
+                * {
+                  box-sizing: border-box;
+                  -webkit-print-color-adjust: exact !important;
+                  print-color-adjust: exact !important;
+                }
+                html, body {
+                  margin: 0 !important;
+                  padding: 0 !important;
+                  background: #ffffff !important;
+                  color: #0f172a !important;
+                  font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+                }
+                .no-print { display: none !important; }
+                tr, .break-inside-avoid { break-inside: avoid; page-break-inside: avoid; }
+              </style>
+            </head>
+            <body>
+              <div style="width: 100%; max-width: 190mm; margin: 0 auto;">
+                ${printableElem.innerHTML}
+              </div>
+            </body>
+          </html>
+        `);
+        doc.close();
+
+        let printed = false;
+        const triggerPrint = () => {
+          if (printed) return;
+          printed = true;
+          printIframe.contentWindow?.focus();
+          printIframe.contentWindow?.print();
+          setTimeout(() => {
+            if (document.body.contains(printIframe)) {
+              document.body.removeChild(printIframe);
+            }
+          }, 3000);
+        };
+
+        const linkEls = Array.from(doc.querySelectorAll('link[rel="stylesheet"]'));
+        if (linkEls.length === 0) {
+          setTimeout(triggerPrint, 250);
+        } else {
+          let loaded = 0;
+          const onAssetDone = () => {
+            loaded++;
+            if (loaded >= linkEls.length) {
+              setTimeout(triggerPrint, 180);
+            }
+          };
+          linkEls.forEach((lk) => {
+            lk.addEventListener('load', onAssetDone);
+            lk.addEventListener('error', onAssetDone);
+          });
+          setTimeout(triggerPrint, 900);
+        }
+        return;
+      }
+    } catch (e) {
+      console.warn('Report card iframe print fallback:', e);
+    }
     window.print();
   };
 
@@ -52,7 +147,7 @@ export const StudentReportCardModal: React.FC<StudentReportCardModalProps> = ({
         </div>
 
         {/* Printable Report Card Sheet */}
-        <div className="p-4 sm:p-8 print:p-4 text-slate-900">
+        <div id="printable-student-report-card" className="p-4 sm:p-8 print:p-4 text-slate-900">
           {/* Header */}
           <div className="text-center pb-4 border-b-2 border-slate-900 mb-5 sm:mb-6">
             <div className="flex flex-col sm:flex-row items-center justify-between gap-1.5">
@@ -211,13 +306,13 @@ export const StudentReportCardModal: React.FC<StudentReportCardModalProps> = ({
                       for (let i = 0; i < qCount; i++) {
                         const start = sec.startIndex ?? (sec.questionStart - 1);
                         const globalQ = start + i + 1;
-                        const sAns = result.answers[globalQ] || null;
-                        const cAns = bookletKey[globalQ] || 'A';
+                        const sAns = result.answers[globalQ]?.toUpperCase() || null;
+                        const cAns = bookletKey[globalQ]?.toUpperCase() || '';
                         const pts = exam.questionPoints[globalQ] ?? defaultQPoint;
 
                         if (sAns === null) {
                           blank++;
-                        } else if (sAns === cAns) {
+                        } else if (cAns !== '' && sAns === cAns) {
                           correct++;
                           earnedPoints += pts;
                         } else {
@@ -297,10 +392,10 @@ export const StudentReportCardModal: React.FC<StudentReportCardModalProps> = ({
                         const inSecNum = rIdx + 1;
                         const start = sec.startIndex ?? (sec.questionStart - 1);
                         const globalQ = start + rIdx + 1;
-                        const studentAns = result.answers[globalQ] || null;
-                        const correctAns = bookletKey[globalQ] || 'A';
+                        const studentAns = result.answers[globalQ]?.toUpperCase() || null;
+                        const correctAns = bookletKey[globalQ]?.toUpperCase() || '';
                         const isBlank = studentAns === null;
-                        const isCorrect = !isBlank && studentAns === correctAns;
+                        const isCorrect = !isBlank && correctAns !== '' && studentAns === correctAns;
                         const qPoints = exam.questionPoints[globalQ] ?? (100 / exam.questionCount);
 
                         return (
@@ -314,7 +409,7 @@ export const StudentReportCardModal: React.FC<StudentReportCardModalProps> = ({
                               {studentAns || <span className="text-slate-400 font-normal">Boş</span>}
                             </td>
                             <td className="py-1.5 px-3 text-center text-indigo-700 font-bold">
-                              {correctAns}
+                              {correctAns || '-'}
                             </td>
                             <td className="py-1.5 px-3 text-center">
                               {isCorrect && (
@@ -343,10 +438,10 @@ export const StudentReportCardModal: React.FC<StudentReportCardModalProps> = ({
                   ) : (
                     Array.from({ length: exam.questionCount }).map((_, i) => {
                       const qNum = i + 1;
-                      const studentAns = result.answers[qNum] || null;
-                      const correctAns = bookletKey[qNum] || 'A';
+                      const studentAns = result.answers[qNum]?.toUpperCase() || null;
+                      const correctAns = bookletKey[qNum]?.toUpperCase() || '';
                       const isBlank = studentAns === null;
-                      const isCorrect = !isBlank && studentAns === correctAns;
+                      const isCorrect = !isBlank && correctAns !== '' && studentAns === correctAns;
                       const qPoints = exam.questionPoints[qNum] ?? (100 / exam.questionCount);
 
                       return (
@@ -356,7 +451,7 @@ export const StudentReportCardModal: React.FC<StudentReportCardModalProps> = ({
                             {studentAns || <span className="text-slate-400 font-normal">Boş</span>}
                           </td>
                           <td className="py-1.5 px-3 text-center text-indigo-700 font-bold">
-                            {correctAns}
+                            {correctAns || '-'}
                           </td>
                           <td className="py-1.5 px-3 text-center">
                             {isCorrect && (

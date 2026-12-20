@@ -221,7 +221,7 @@ export const QuizBuilderView: React.FC<QuizBuilderViewProps> = ({
   const handleDuplicateQuestion = (q: QuizQuestion) => {
     const duplicated: QuizQuestion = {
       ...q,
-      id: 'q_' + Date.now(),
+      id: 'q_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),
       orderNumber: activeQuiz.questions.length + 1,
     };
     handleAddQuestion(duplicated);
@@ -345,7 +345,7 @@ export const QuizBuilderView: React.FC<QuizBuilderViewProps> = ({
     }
   };
 
-  // High-fidelity print
+  // High-fidelity print cloning active Vite/Tailwind v4 stylesheets
   const handlePrint = () => {
     try {
       const printableElem = document.getElementById('printable-quiz-sheet');
@@ -365,25 +365,52 @@ export const QuizBuilderView: React.FC<QuizBuilderViewProps> = ({
 
       const doc = printIframe.contentWindow?.document;
       if (doc) {
+        const headStyleTags = Array.from(
+          document.querySelectorAll('head style, head link[rel="stylesheet"]')
+        )
+          .map((el) => el.outerHTML)
+          .join('\n');
+
         doc.open();
         doc.write(`
           <!DOCTYPE html>
-          <html>
+          <html lang="tr">
             <head>
+              <base href="${window.location.origin}/" />
               <title>${activeQuiz.title}</title>
               <meta charset="utf-8" />
+              ${headStyleTags}
               <style>
-                @page { size: A4 portrait; margin: 10mm; }
-                body { margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #fff; color: #000; }
-                * { box-sizing: border-box; }
-                .no-print, .print\\:hidden { display: none !important; }
-                .hidden.print\\:block { display: block !important; }
+                @page { size: A4 portrait; margin: 0; }
+                * {
+                  box-sizing: border-box;
+                  -webkit-print-color-adjust: exact !important;
+                  print-color-adjust: exact !important;
+                }
+                html, body {
+                  margin: 0 !important;
+                  padding: 0 !important;
+                  background: #ffffff !important;
+                  color: #020617 !important;
+                  font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+                }
+                @media screen, print {
+                  .no-print, .print\\:hidden { display: none !important; }
+                  .hidden.print\\:block, .print\\:block { display: block !important; }
+                }
+                .a4-sheet {
+                  width: 210mm !important;
+                  min-height: 297mm !important;
+                  height: auto !important;
+                  box-shadow: none !important;
+                  border: none !important;
+                  margin: 0 auto !important;
+                }
                 .break-inside-avoid { break-inside: avoid; page-break-inside: avoid; }
               </style>
-              <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/tailwindcss@2.2.19/dist/tailwind.min.css">
             </head>
             <body>
-              <div style="width: 100%; max-width: 210mm; margin: 0 auto;">
+              <div style="width: 210mm; margin: 0 auto;">
                 ${printableElem.innerHTML}
               </div>
             </body>
@@ -391,7 +418,10 @@ export const QuizBuilderView: React.FC<QuizBuilderViewProps> = ({
         `);
         doc.close();
 
-        setTimeout(() => {
+        let printed = false;
+        const triggerPrint = () => {
+          if (printed) return;
+          printed = true;
           printIframe.contentWindow?.focus();
           printIframe.contentWindow?.print();
           setTimeout(() => {
@@ -399,7 +429,25 @@ export const QuizBuilderView: React.FC<QuizBuilderViewProps> = ({
               document.body.removeChild(printIframe);
             }
           }, 3000);
-        }, 400);
+        };
+
+        const linkEls = Array.from(doc.querySelectorAll('link[rel="stylesheet"]'));
+        if (linkEls.length === 0) {
+          setTimeout(triggerPrint, 250);
+        } else {
+          let loaded = 0;
+          const onAssetDone = () => {
+            loaded++;
+            if (loaded >= linkEls.length) {
+              setTimeout(triggerPrint, 180);
+            }
+          };
+          linkEls.forEach((lk) => {
+            lk.addEventListener('load', onAssetDone);
+            lk.addEventListener('error', onAssetDone);
+          });
+          setTimeout(triggerPrint, 900);
+        }
 
         showToast('Yazdırma penceresi açıldı.', 'info');
         return;

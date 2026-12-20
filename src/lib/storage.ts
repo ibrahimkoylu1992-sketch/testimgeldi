@@ -165,7 +165,7 @@ const DEFAULT_USERS: User[] = [
   },
 ];
 
-const DEFAULT_EXAMS: Exam[] = [
+export const DEFAULT_EXAMS: Exam[] = [
   {
     id: 'exam_demo_matematik_20',
     title: '8. Sınıf LGS Matematik 1. Deneme Sınavı',

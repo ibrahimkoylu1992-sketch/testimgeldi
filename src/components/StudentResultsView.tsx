@@ -222,16 +222,19 @@ export const StudentResultsView: React.FC<StudentResultsViewProps> = ({ onOpenRe
                       </span>
                       <div className="flex flex-wrap gap-1.5">
                         {exam.sections.map((sec) => {
-                          const activeKey = exam.booklets?.[0]?.answers || {};
+                          const activeKey =
+                            exam.booklets?.find((b) => b.booklet === result.booklet)?.answers ||
+                            exam.booklets?.[0]?.answers ||
+                            {};
                           let secCorrect = 0;
                           let secWrong = 0;
                           const start = sec.startIndex ?? (sec.questionStart - 1);
                           for (let q = 1; q <= sec.questionCount; q++) {
                             const globalQ = start + q;
-                            const studentAns = result.answers[globalQ];
-                            const correctAns = activeKey[globalQ];
+                            const studentAns = result.answers[globalQ]?.toUpperCase();
+                            const correctAns = activeKey[globalQ]?.toUpperCase();
                             if (studentAns) {
-                              if (studentAns === correctAns) secCorrect++;
+                              if (correctAns && studentAns === correctAns) secCorrect++;
                               else secWrong++;
                             }
                           }
