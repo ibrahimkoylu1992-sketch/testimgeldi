@@ -94,6 +94,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [smtpRuntime, setSmtpRuntime] = useState<'express' | 'netlify' | 'unknown'>('unknown');
   const [testingEmail, setTestingEmail] = useState(false);
   const [savingSmtp, setSavingSmtp] = useState(false);
+  const [testRecipientEmail, setTestRecipientEmail] = useState(INITIAL_ADMIN_EMAIL);
   const [testResult, setTestResult] = useState<{ success: boolean; message: string } | null>(null);
   const [showGmailPass, setShowGmailPass] = useState(false);
   const [showSmtpPass, setShowSmtpPass] = useState(false);
@@ -165,11 +166,12 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       (smtpProvider === 'custom' && smtpHost.trim() && smtpUser.trim() && smtpPass.trim());
 
     try {
+      const target = testRecipientEmail.trim() || INITIAL_ADMIN_EMAIL;
       const res = await fetch('/api/admin/test-email', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          targetEmail: INITIAL_ADMIN_EMAIL,
+          targetEmail: target,
           ...(hasInlineOverride
             ? {
                 smtpOverride: {
@@ -192,7 +194,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
       if (data.success) {
         setTestResult({ success: true, message: data.message });
-        showToast(`Canlı test e-postası ${INITIAL_ADMIN_EMAIL} adresine ulaştı!`, 'success');
+        showToast(`Canlı test e-postası ${target} adresine ulaştı!`, 'success');
       } else {
         setTestResult({ success: false, message: data.error || 'E-posta gönderilemedi.' });
         showToast(data.error || 'E-posta gönderilemedi.', 'error');
@@ -1152,24 +1154,38 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               )}
 
               {/* Action Buttons */}
-              <div className="flex flex-col sm:flex-row items-center justify-between gap-3 pt-3 border-t border-slate-200">
-                <button
-                  type="submit"
-                  disabled={savingSmtp}
-                  className="w-full sm:w-auto px-5 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs rounded-lg transition-colors shadow-sm flex items-center justify-center gap-2 cursor-pointer min-h-[40px]"
-                >
-                  {savingSmtp ? 'Kaydediliyor...' : 'Ayarları Kaydet'}
-                </button>
+              <div className="pt-3 border-t border-slate-200 space-y-3">
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                    Test Maili Alıcı Adresi (İsteğe bağlı)
+                  </label>
+                  <input
+                    type="email"
+                    value={testRecipientEmail}
+                    onChange={(e) => setTestRecipientEmail(e.target.value)}
+                    placeholder="ibrahimkoylu@hotmail.com.tr"
+                    className="w-full sm:w-80 px-3 py-1.5 text-xs border border-slate-300 rounded-lg bg-white"
+                  />
+                </div>
+                <div className="flex flex-col sm:flex-row items-center justify-between gap-3">
+                  <button
+                    type="submit"
+                    disabled={savingSmtp}
+                    className="w-full sm:w-auto px-5 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs rounded-lg transition-colors shadow-sm flex items-center justify-center gap-2 cursor-pointer min-h-[40px]"
+                  >
+                    {savingSmtp ? 'Kaydediliyor...' : 'Ayarları Kaydet'}
+                  </button>
 
-                <button
-                  type="button"
-                  onClick={handleSendTestEmail}
-                  disabled={testingEmail}
-                  className="w-full sm:w-auto px-5 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs rounded-lg transition-colors shadow-sm flex items-center justify-center gap-2 cursor-pointer min-h-[40px]"
-                >
-                  <Send className="w-3.5 h-3.5" />
-                  <span>{testingEmail ? 'Test Maili Gönderiliyor...' : 'Canlı Test E-Postası Gönder'}</span>
-                </button>
+                  <button
+                    type="button"
+                    onClick={handleSendTestEmail}
+                    disabled={testingEmail}
+                    className="w-full sm:w-auto px-5 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs rounded-lg transition-colors shadow-sm flex items-center justify-center gap-2 cursor-pointer min-h-[40px]"
+                  >
+                    <Send className="w-3.5 h-3.5" />
+                    <span>{testingEmail ? 'Test Maili Gönderiliyor...' : 'Canlı Test E-Postası Gönder'}</span>
+                  </button>
+                </div>
               </div>
 
               {testResult && (

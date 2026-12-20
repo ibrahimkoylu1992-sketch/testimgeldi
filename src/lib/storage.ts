@@ -803,15 +803,26 @@ export const StorageService = {
 
   // --- PASSWORD RESET CODES ---
   createResetCode(email: string): string {
+    const cleanEmail = email.trim().toLowerCase();
     const code = Math.floor(100000 + Math.random() * 900000).toString();
+    const expiresAt = Date.now() + 15 * 60 * 1000;
     const store = this.getResetCodes();
-    store[email.toLowerCase()] = {
+    store[cleanEmail] = {
       code,
-      expiresAt: Date.now() + 15 * 60 * 1000,
+      expiresAt,
     };
     localStorage.setItem(STORAGE_KEYS.RESET_CODES, JSON.stringify(store));
-    // Also save in email verifications
-    this.createEmailVerificationCode(email, 'forgot_password');
+
+    // Mirror exact same code into email verifications store
+    const evStore = this.getAllEmailVerifications();
+    evStore[`forgot_password_${cleanEmail}`] = {
+      email: cleanEmail,
+      purpose: 'forgot_password',
+      code,
+      createdAt: Date.now(),
+      expiresAt,
+    };
+    localStorage.setItem(STORAGE_KEYS.EMAIL_VERIFICATIONS, JSON.stringify(evStore));
     return code;
   },
 
@@ -825,27 +836,35 @@ export const StorageService = {
   },
 
   async verifyAndResetPassword(email: string, code: string, newPassword: string): Promise<{ success: boolean; message: string }> {
+    const cleanEmail = email.trim().toLowerCase();
+    const cleanCode = code.trim();
     const store = this.getResetCodes();
-    const entry = store[email.toLowerCase()];
+    const entry = store[cleanEmail];
     if (!entry) {
       // Fallback check in email verifications
-      const evResult = this.verifyEmailCode(email, code, 'forgot_password');
+      const evResult = this.verifyEmailCode(cleanEmail, cleanCode, 'forgot_password');
       if (!evResult.success) {
         return { success: false, message: evResult.message || 'Bu e-posta için geçerli bir sıfırlama kodu bulunamadı.' };
       }
     } else {
       if (Date.now() > entry.expiresAt) {
+        delete store[cleanEmail];
+        localStorage.setItem(STORAGE_KEYS.RESET_CODES, JSON.stringify(store));
         return { success: false, message: 'Sıfırlama kodunun süresi dolmuş. Lütfen tekrar kod isteyin.' };
       }
-      if (entry.code !== code.trim()) {
+      if (entry.code.trim() !== cleanCode) {
         return { success: false, message: 'Girdiğiniz doğrulama kodu hatalı.' };
       }
-      delete store[email.toLowerCase()];
+      delete store[cleanEmail];
       localStorage.setItem(STORAGE_KEYS.RESET_CODES, JSON.stringify(store));
+
+      const evStore = this.getAllEmailVerifications();
+      delete evStore[`forgot_password_${cleanEmail}`];
+      localStorage.setItem(STORAGE_KEYS.EMAIL_VERIFICATIONS, JSON.stringify(evStore));
     }
 
     const users = this.getUsers();
-    const user = users.find((u) => u.email.toLowerCase() === email.toLowerCase());
+    const user = users.find((u) => (u.email || '').trim().toLowerCase() === cleanEmail);
     if (!user) {
       return { success: false, message: 'Kullanıcı bulunamadı.' };
     }
@@ -854,6 +873,7 @@ export const StorageService = {
     user.hasPlatformPassword = true;
     user.authProvider = user.firebaseUid ? 'both' : (user.authProvider || 'email');
     this.saveUser(user);
+    await pushRecordToCloud('users', user.id, user).catch(() => {});
 
     return { success: true, message: 'Şifreniz başarıyla güncellendi.' };
   },

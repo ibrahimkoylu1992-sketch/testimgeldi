@@ -517,16 +517,15 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email: cleanEmail, code, type: 'register' }),
       });
-      if (resp.ok) {
-        const contentType = resp.headers.get('content-type') || '';
-        if (contentType.includes('application/json')) {
-          const data = await resp.json();
-          delivered = Boolean(data?.delivered);
-          isSmtpConfigured = Boolean(data?.isSmtpConfigured);
-          if (!delivered && (data?.smtpError || data?.message)) {
-            smtpError = data.smtpError || data.message;
-          }
+      const data = await resp.json().catch(() => null);
+      if (data) {
+        delivered = Boolean(data?.delivered);
+        isSmtpConfigured = Boolean(data?.isSmtpConfigured);
+        if (!delivered) {
+          smtpError = data?.smtpError || data?.error || data?.message;
         }
+      } else if (!resp.ok) {
+        smtpError = 'Doğrulama e-postası servisine bağlanılamadı.';
       }
     } catch (e) {
       console.warn('Real email dispatch network error:', e);
@@ -555,7 +554,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     await StorageService.syncCloudToLocal().catch(() => {});
     const users = StorageService.getUsers();
     const cleanEmail = email.trim().toLowerCase();
-    const user = users.find((u) => u.email.toLowerCase() === cleanEmail);
+    const user = users.find((u) => (u.email || '').trim().toLowerCase() === cleanEmail);
 
     if (!user) {
       return { success: false, error: 'Bu e-posta adresiyle kayıtlı bir hesap bulunamadı.' };
@@ -572,16 +571,15 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email: cleanEmail, code, type: 'forgot_password' }),
       });
-      if (resp.ok) {
-        const contentType = resp.headers.get('content-type') || '';
-        if (contentType.includes('application/json')) {
-          const data = await resp.json();
-          delivered = Boolean(data?.delivered);
-          isSmtpConfigured = Boolean(data?.isSmtpConfigured);
-          if (!delivered && (data?.smtpError || data?.message)) {
-            smtpError = data.smtpError || data.message;
-          }
+      const data = await resp.json().catch(() => null);
+      if (data) {
+        delivered = Boolean(data?.delivered);
+        isSmtpConfigured = Boolean(data?.isSmtpConfigured);
+        if (!delivered) {
+          smtpError = data?.smtpError || data?.error || data?.message;
         }
+      } else if (!resp.ok) {
+        smtpError = 'Doğrulama e-postası servisine bağlanılamadı.';
       }
     } catch (e) {
       console.warn('Real email dispatch network error:', e);

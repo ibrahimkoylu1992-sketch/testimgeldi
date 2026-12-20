@@ -11,6 +11,16 @@ export function jsonResponse(statusCode, payload) {
   };
 }
 
+function parseSecureFlag(rawValue, port) {
+  if (rawValue === undefined || rawValue === null || String(rawValue).trim() === '') {
+    return port === 465;
+  }
+  const norm = String(rawValue).trim().toLowerCase();
+  if (['true', '1', 'yes', 'ssl'].includes(norm)) return true;
+  if (['false', '0', 'no', 'tls', 'starttls'].includes(norm)) return false;
+  return port === 465;
+}
+
 export function getEnvSmtpSummary() {
   const hasGmail = Boolean(process.env.GMAIL_USER && process.env.GMAIL_APP_PASSWORD);
   const hasCustom = Boolean(
@@ -18,11 +28,8 @@ export function getEnvSmtpSummary() {
       process.env.SMTP_USER &&
       (process.env.SMTP_PASS || process.env.SMTP_PASSWORD)
   );
-  const port = parseInt(process.env.SMTP_PORT || '465', 10);
-  const secure =
-    process.env.SMTP_SECURE !== undefined
-      ? process.env.SMTP_SECURE === 'true'
-      : port === 465;
+  const port = parseInt(process.env.SMTP_PORT || '465', 10) || 465;
+  const secure = parseSecureFlag(process.env.SMTP_SECURE, port);
 
   return {
     isConfigured: hasCustom || hasGmail,
@@ -42,11 +49,18 @@ export function getEnvSmtpSummary() {
 }
 
 export function createTransporterFromConfig(override) {
+  const timeoutOpts = {
+    connectionTimeout: 10000,
+    greetingTimeout: 10000,
+    socketTimeout: 15000,
+  };
+
   if (override && override.enabled !== false) {
     if (override.provider === 'gmail' && override.gmailUser && override.gmailAppPassword) {
       return {
         transporter: nodemailer.createTransport({
           service: 'gmail',
+          ...timeoutOpts,
           auth: {
             user: String(override.gmailUser).trim(),
             pass: String(override.gmailAppPassword).trim().replace(/\s+/g, ''),
@@ -59,17 +73,15 @@ export function createTransporterFromConfig(override) {
     }
 
     if (override.host && override.user && override.pass) {
-      const port = parseInt(String(override.port || '465'), 10);
-      const secure =
-        override.secure === true ||
-        String(override.secure) === 'true' ||
-        port === 465;
+      const port = parseInt(String(override.port || '465'), 10) || 465;
+      const secure = parseSecureFlag(override.secure, port);
 
       return {
         transporter: nodemailer.createTransport({
           host: String(override.host).trim(),
           port,
           secure,
+          ...timeoutOpts,
           auth: {
             user: String(override.user).trim(),
             pass: String(override.pass).trim(),
@@ -84,17 +96,15 @@ export function createTransporterFromConfig(override) {
 
   // Fallback to Netlify Environment Variables
   if (process.env.SMTP_HOST && process.env.SMTP_USER && (process.env.SMTP_PASS || process.env.SMTP_PASSWORD)) {
-    const port = parseInt(process.env.SMTP_PORT || '465', 10);
-    const secure =
-      process.env.SMTP_SECURE !== undefined
-        ? process.env.SMTP_SECURE === 'true'
-        : port === 465;
+    const port = parseInt(process.env.SMTP_PORT || '465', 10) || 465;
+    const secure = parseSecureFlag(process.env.SMTP_SECURE, port);
 
     return {
       transporter: nodemailer.createTransport({
         host: process.env.SMTP_HOST.trim(),
         port,
         secure,
+        ...timeoutOpts,
         auth: {
           user: process.env.SMTP_USER.trim(),
           pass: (process.env.SMTP_PASS || process.env.SMTP_PASSWORD || '').trim(),
@@ -110,6 +120,7 @@ export function createTransporterFromConfig(override) {
     return {
       transporter: nodemailer.createTransport({
         service: 'gmail',
+        ...timeoutOpts,
         auth: {
           user: process.env.GMAIL_USER.trim(),
           pass: process.env.GMAIL_APP_PASSWORD.trim().replace(/\s+/g, ''),

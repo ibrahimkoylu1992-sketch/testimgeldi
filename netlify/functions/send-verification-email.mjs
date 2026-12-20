@@ -52,15 +52,18 @@ export const handler = async (event) => {
         message: 'Doğrulama kodu e-posta adresinize gönderildi. Lütfen gelen kutunuzu kontrol ediniz.',
       });
     } catch (smtpErr) {
-      console.error('[NETLIFY SMTP ERROR]', smtpErr);
+      const rawMsg = String(smtpErr?.message || smtpErr || '');
+      console.error('[NETLIFY SMTP ERROR]', rawMsg);
+      const isAuthErr = /535|auth|credentials|login/i.test(rawMsg);
       return jsonResponse(200, {
         success: true,
         delivered: false,
         isSmtpConfigured: true,
-        smtpError:
-          'SMTP sunucusuna bağlanılamadı veya kimlik doğrulama reddedildi. Lütfen info@testimgeldi.com SMTP kullanıcı adı, şifre ve port ayarlarını kontrol ediniz.',
+        smtpError: isAuthErr
+          ? 'SMTP kimlik doğrulaması reddedildi (535). info@testimgeldi.com şifresini veya GoDaddy panelindeki SMTP Erişimi iznini kontrol ediniz.'
+          : `SMTP sunucusuna bağlanılamadı (${rawMsg}). Host (smtpout.secureserver.net), port (465/587) ve SSL ayarlarını kontrol ediniz.`,
         message:
-          'E-posta sunucusu (SMTP) doğrulama mailini gönderemedi. Lütfen yönetici ayarlarından SMTP bağlantısını test ediniz.',
+          'E-posta sunucusu (SMTP) doğrulama mailini gönderemedi. Lütfen yönetici panelinden SMTP testini kontrol ediniz.',
       });
     }
   } catch (err) {
