@@ -2,7 +2,7 @@ import React, { useState, useRef, useEffect } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { StorageService } from '../lib/storage';
 import { useToast } from './Toast';
-import { Printer, Plus, Trash2, Layers, Check, Download, School } from 'lucide-react';
+import { Printer, Plus, Trash2, Layers, Download } from 'lucide-react';
 
 const A4_WIDTH_PX = 794;
 
@@ -125,7 +125,7 @@ export const BubbleSheetGenerator: React.FC = () => {
     return () => ro.disconnect();
   }, [sections, layoutMode, showIdGrid, optionCount, examTitle, schoolName]);
 
-  // Robust print function with isolated iframe
+  // Robust print function with isolated iframe cloning active Tailwind v4 styles + exact print rules
   const handlePrint = () => {
     try {
       const printableElem = document.getElementById('printable-optical-sheets');
@@ -145,32 +145,73 @@ export const BubbleSheetGenerator: React.FC = () => {
 
       const doc = printIframe.contentWindow?.document;
       if (doc) {
+        // Clone current app stylesheets (Tailwind v4 compiled CSS + fonts)
+        const headStyleTags = Array.from(
+          document.querySelectorAll('head style, head link[rel="stylesheet"]')
+        )
+          .map((el) => el.outerHTML)
+          .join('\n');
+
         doc.open();
         doc.write(`
           <!DOCTYPE html>
-          <html>
+          <html lang="tr">
             <head>
+              <base href="${window.location.origin}/" />
               <title>${examTitle}</title>
               <meta charset="utf-8" />
+              ${headStyleTags}
               <style>
-                @page { size: A4 portrait; margin: 8mm; }
-                body { margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #fff; color: #000; }
-                * { box-sizing: border-box; }
+                @page { size: A4 portrait; margin: 6mm; }
+                * {
+                  box-sizing: border-box;
+                  -webkit-print-color-adjust: exact !important;
+                  print-color-adjust: exact !important;
+                }
+                html, body {
+                  margin: 0 !important;
+                  padding: 0 !important;
+                  background: #ffffff !important;
+                  color: #0f172a !important;
+                  font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+                }
                 .no-print { display: none !important; }
                 .print-break-inside-avoid { break-inside: avoid; page-break-inside: avoid; }
+                #printable-optical-sheets {
+                  width: 100% !important;
+                  max-width: 198mm !important;
+                  margin: 0 auto !important;
+                  padding: 0 !important;
+                  box-shadow: none !important;
+                  background: #ffffff !important;
+                }
+                .omr-double-stack {
+                  display: flex !important;
+                  flex-direction: column !important;
+                  gap: 4mm !important;
+                }
+                .omr-cut-divider {
+                  border-top: 1px dashed #64748b !important;
+                  margin: 0 !important;
+                  padding-top: 1mm !important;
+                  text-align: center !important;
+                  font-size: 8px !important;
+                  color: #64748b !important;
+                  line-height: 1 !important;
+                }
               </style>
-              <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/tailwindcss@2.2.19/dist/tailwind.min.css">
             </head>
             <body>
-              <div style="width: 100%; max-width: 210mm; margin: 0 auto;">
-                ${printableElem.innerHTML}
-              </div>
+              ${printableElem.outerHTML}
             </body>
           </html>
         `);
         doc.close();
 
-        setTimeout(() => {
+        let printed = false;
+        const triggerPrint = () => {
+          if (printed) return;
+          printed = true;
           printIframe.contentWindow?.focus();
           printIframe.contentWindow?.print();
           setTimeout(() => {
@@ -178,7 +219,26 @@ export const BubbleSheetGenerator: React.FC = () => {
               document.body.removeChild(printIframe);
             }
           }, 3000);
-        }, 400);
+        };
+
+        const linkEls = Array.from(doc.querySelectorAll('link[rel="stylesheet"]'));
+        if (linkEls.length === 0) {
+          setTimeout(triggerPrint, 250);
+        } else {
+          let loaded = 0;
+          const onAssetDone = () => {
+            loaded++;
+            if (loaded >= linkEls.length) {
+              setTimeout(triggerPrint, 180);
+            }
+          };
+          linkEls.forEach((lk) => {
+            lk.addEventListener('load', onAssetDone);
+            lk.addEventListener('error', onAssetDone);
+          });
+          // Fallback safety timer if browser caches stylesheet without firing load
+          setTimeout(triggerPrint, 900);
+        }
 
         showToast('Yazdırma penceresi açıldı.', 'info');
         return;
@@ -187,11 +247,10 @@ export const BubbleSheetGenerator: React.FC = () => {
       console.warn('Iframe print error, falling back to window.print():', e);
     }
 
-    // Direct fallback
     window.print();
   };
 
-  // High Resolution A4 PNG / PDF-ready Image Exporter
+  // High Resolution A4 PNG / PDF-ready Image Exporter (1240 x 1754px @ ~150dpi)
   const handleDownloadImage = () => {
     try {
       const canvas = document.createElement('canvas');
@@ -200,134 +259,254 @@ export const BubbleSheetGenerator: React.FC = () => {
       const ctx = canvas.getContext('2d');
       if (!ctx) return;
 
-      // Background
       ctx.fillStyle = '#FFFFFF';
       ctx.fillRect(0, 0, canvas.width, canvas.height);
 
       const formsCount = layoutMode === 'double' ? 2 : 1;
-      const formHeight = layoutMode === 'double' ? 820 : 1670;
-      const padding = 35;
+      const paddingX = 34;
+      const paddingY = 28;
+      const formGap = 36;
+      const formWidth = canvas.width - paddingX * 2;
+      const formHeight = layoutMode === 'double'
+        ? Math.floor((canvas.height - paddingY * 2 - formGap) / 2)
+        : canvas.height - paddingY * 2;
 
       for (let f = 0; f < formsCount; f++) {
-        const formY = padding + f * (formHeight + 45);
+        const formY = paddingY + f * (formHeight + formGap);
 
-        // Border
+        // Cut divider line between forms in double mode
+        if (layoutMode === 'double' && f === 1) {
+          const cutY = formY - formGap / 2;
+          ctx.save();
+          ctx.setLineDash([8, 6]);
+          ctx.strokeStyle = '#94A3B8';
+          ctx.lineWidth = 1.5;
+          ctx.beginPath();
+          ctx.moveTo(paddingX, cutY);
+          ctx.lineTo(canvas.width - paddingX, cutY);
+          ctx.stroke();
+          ctx.restore();
+        }
+
+        // Outer sheet border
         ctx.strokeStyle = '#0F172A';
         ctx.lineWidth = 3;
-        ctx.strokeRect(padding, formY, canvas.width - padding * 2, formHeight);
+        ctx.strokeRect(paddingX, formY, formWidth, formHeight);
 
-        // Corner Markers
-        const mSize = 20;
+        // Corner fiducial squares
+        const mSize = 18;
         ctx.fillStyle = '#020617';
-        ctx.fillRect(padding + 10, formY + 10, mSize, mSize);
-        ctx.fillRect(canvas.width - padding - 10 - mSize, formY + 10, mSize, mSize);
-        ctx.fillRect(padding + 10, formY + formHeight - 10 - mSize, mSize, mSize);
-        ctx.fillRect(canvas.width - padding - 10 - mSize, formY + formHeight - 10 - mSize, mSize, mSize);
+        ctx.fillRect(paddingX + 10, formY + 10, mSize, mSize);
+        ctx.fillRect(paddingX + formWidth - 10 - mSize, formY + 10, mSize, mSize);
+        ctx.fillRect(paddingX + 10, formY + formHeight - 10 - mSize, mSize, mSize);
+        ctx.fillRect(paddingX + formWidth - 10 - mSize, formY + formHeight - 10 - mSize, mSize, mSize);
 
         // Header Title
         ctx.fillStyle = '#0F172A';
-        ctx.font = 'bold 20px "Plus Jakarta Sans", sans-serif';
+        ctx.font = 'bold 19px "Plus Jakarta Sans", sans-serif';
         ctx.textAlign = 'center';
-        ctx.fillText(examTitle.toUpperCase(), canvas.width / 2, formY + 45);
+        ctx.fillText(examTitle.toUpperCase(), canvas.width / 2, formY + 34);
 
         ctx.fillStyle = '#475569';
-        ctx.font = 'bold 14px "Plus Jakarta Sans", sans-serif';
-        ctx.fillText(`${schoolName} · Toplam ${totalQuestions} Soru · Kitapçık: A/B/C/D`, canvas.width / 2, formY + 70);
+        ctx.font = 'bold 13px "Plus Jakarta Sans", sans-serif';
+        ctx.fillText(`${schoolName} · Toplam ${totalQuestions} Soru · Kitapçık: A/B/C/D`, canvas.width / 2, formY + 54);
 
         ctx.beginPath();
-        ctx.moveTo(padding + 20, formY + 86);
-        ctx.lineTo(canvas.width - padding - 20, formY + 86);
-        ctx.strokeStyle = '#CBD5E1';
+        ctx.moveTo(paddingX + 16, formY + 66);
+        ctx.lineTo(paddingX + formWidth - 16, formY + 66);
+        ctx.strokeStyle = '#0F172A';
         ctx.lineWidth = 2;
         ctx.stroke();
 
-        // Student Info
-        ctx.fillStyle = '#1E293B';
-        ctx.font = 'bold 12px "Plus Jakarta Sans", sans-serif';
-        ctx.textAlign = 'left';
-        ctx.fillText('ÖĞRENCİ ADI SOYADI: ___________________________', padding + 40, formY + 115);
-        ctx.fillText('SINIF / ŞUBE: _______________   TARİH: ___________', padding + 40, formY + 140);
+        // Student Info Box (left)
+        const leftX = paddingX + 24;
+        const boxRightEdge = showIdGrid ? paddingX + formWidth * 0.56 : paddingX + formWidth - 24;
+        const infoBoxW = boxRightEdge - leftX;
 
-        // Booklet
-        ctx.fillText('KİTAPÇIK: ', padding + 40, formY + 172);
+        ctx.fillStyle = '#334155';
+        ctx.font = 'bold 11px "Plus Jakarta Sans", sans-serif';
+        ctx.textAlign = 'left';
+        ctx.fillText('ÖĞRENCİ ADI SOYADI:', leftX, formY + 86);
+        ctx.strokeStyle = '#94A3B8';
+        ctx.lineWidth = 1.5;
+        ctx.strokeRect(leftX, formY + 92, infoBoxW, 24);
+
+        ctx.fillText('SINIF / ŞUBE:', leftX, formY + 134);
+        ctx.fillText('TARİH:', leftX + infoBoxW * 0.52, formY + 134);
+        ctx.strokeRect(leftX, formY + 140, infoBoxW * 0.48, 22);
+        ctx.strokeRect(leftX + infoBoxW * 0.52, formY + 140, infoBoxW * 0.48, 22);
+
+        // Booklet selection
+        ctx.fillStyle = '#0F172A';
+        ctx.fillText('KİTAPÇIK TÜRÜ:', leftX, formY + 186);
         booklets.forEach((b, bIdx) => {
-          const bx = padding + 130 + bIdx * 32;
-          const by = formY + 168;
+          const bx = leftX + 122 + bIdx * 34;
+          const by = formY + 182;
           ctx.strokeStyle = '#0F172A';
-          ctx.lineWidth = 1.5;
+          ctx.lineWidth = 1.75;
           ctx.beginPath();
           ctx.arc(bx, by, 10, 0, Math.PI * 2);
           ctx.stroke();
           ctx.font = 'bold 11px sans-serif';
           ctx.textAlign = 'center';
+          ctx.fillStyle = '#0F172A';
           ctx.fillText(b, bx, by + 4);
         });
 
-        // Student ID Grid
+        // Student ID Grid (right)
+        let infoSectionBottom = formY + 210;
         if (showIdGrid) {
-          const idBoxX = canvas.width - padding - 240;
+          const idAreaX = paddingX + formWidth * 0.60;
+          ctx.beginPath();
+          ctx.moveTo(idAreaX - 18, formY + 72);
+          ctx.lineTo(idAreaX - 18, formY + 266);
+          ctx.strokeStyle = '#CBD5E1';
+          ctx.lineWidth = 1.5;
+          ctx.stroke();
+
           ctx.textAlign = 'left';
-          ctx.font = 'bold 12px sans-serif';
-          ctx.fillText('ÖĞRENCİ NO (KODLAYINIZ):', idBoxX, formY + 112);
+          ctx.fillStyle = '#0F172A';
+          ctx.font = 'bold 11px sans-serif';
+          ctx.fillText('ÖĞRENCİ NUMARASI (KODLAYINIZ)', idAreaX, formY + 86);
 
           for (let col = 0; col < 4; col++) {
-            const colX = idBoxX + col * 28;
-            ctx.strokeStyle = '#64748B';
-            ctx.strokeRect(colX, formY + 120, 22, 18);
+            const colX = idAreaX + col * 30;
+            ctx.strokeStyle = '#475569';
+            ctx.lineWidth = 1.5;
+            ctx.strokeRect(colX, formY + 94, 22, 18);
 
             for (let row = 0; row < 10; row++) {
-              const digitY = formY + 155 + row * 16;
-              ctx.strokeStyle = '#94A3B8';
+              const digitY = formY + 124 + row * 14.5;
+              ctx.strokeStyle = '#334155';
+              ctx.lineWidth = 1.2;
               ctx.beginPath();
-              ctx.arc(colX + 11, digitY, 6.5, 0, Math.PI * 2);
+              ctx.arc(colX + 11, digitY, 6, 0, Math.PI * 2);
               ctx.stroke();
-              ctx.font = 'bold 9px monospace';
+              ctx.fillStyle = '#334155';
+              ctx.font = 'bold 8.5px monospace';
               ctx.textAlign = 'center';
               ctx.fillText(row.toString(), colX + 11, digitY + 3);
             }
           }
+          infoSectionBottom = formY + 272;
         }
 
-        // Subject sections
-        const numCols = Math.min(sections.length, 3);
-        const colWidth = (canvas.width - padding * 2 - 80) / numCols;
-        const secStartY = formY + 330;
+        // Horizontal divider below info section
+        ctx.beginPath();
+        ctx.moveTo(paddingX + 16, infoSectionBottom);
+        ctx.lineTo(paddingX + formWidth - 16, infoSectionBottom);
+        ctx.strokeStyle = '#CBD5E1';
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+
+        // Subject sections grid (up to 3 columns per row, wrapped into rows if >3 sections)
+        const secAreaTop = infoSectionBottom + 12;
+        const secAreaBottom = formY + formHeight - 36;
+        const availableH = Math.max(120, secAreaBottom - secAreaTop);
+
+        const numCols = Math.min(Math.max(sections.length, 1), 3);
+        const numSecRows = Math.ceil(sections.length / numCols);
+        const rowGap = 14;
+        const colGap = 16;
+        const innerW = formWidth - 48;
+        const cardW = (innerW - colGap * (numCols - 1)) / numCols;
+        const cardH = (availableH - rowGap * (numSecRows - 1)) / numSecRows;
 
         sections.forEach((sec, sIdx) => {
-          const colX = padding + 40 + sIdx * colWidth;
+          const secRowIdx = Math.floor(sIdx / numCols);
+          const secColIdx = sIdx % numCols;
+          const boxX = paddingX + 24 + secColIdx * (cardW + colGap);
+          const boxY = secAreaTop + secRowIdx * (cardH + rowGap);
 
-          // Section title
-          ctx.fillStyle = '#0F172A';
-          ctx.fillRect(colX, secStartY, colWidth - 20, 22);
+          // OUTER FRAME FOR THIS SUBJECT MARKING AREA
           ctx.fillStyle = '#FFFFFF';
-          ctx.font = 'bold 12px sans-serif';
-          ctx.textAlign = 'center';
-          ctx.fillText(sec.name.toUpperCase() + ` (${sec.questionCount} Soru)`, colX + (colWidth - 20) / 2, secStartY + 15);
+          ctx.fillRect(boxX, boxY, cardW, cardH);
+          ctx.strokeStyle = '#0F172A';
+          ctx.lineWidth = 2.2;
+          ctx.strokeRect(boxX, boxY, cardW, cardH);
 
-          // Bubbles
-          const maxRows = Math.min(sec.questionCount, 22);
-          for (let q = 1; q <= maxRows; q++) {
-            const qY = secStartY + 30 + (q - 1) * 20;
+          // Dark Section Header Bar
+          const headerH = 26;
+          ctx.fillStyle = '#0F172A';
+          ctx.fillRect(boxX, boxY, cardW, headerH);
+          ctx.fillStyle = '#FFFFFF';
+          ctx.font = 'bold 12px "Plus Jakarta Sans", sans-serif';
+          ctx.textAlign = 'left';
+          ctx.fillText(sec.name.toUpperCase(), boxX + 10, boxY + 17);
+          ctx.font = 'bold 11px monospace';
+          ctx.textAlign = 'right';
+          ctx.fillText(`${sec.questionCount} SORU`, boxX + cardW - 10, boxY + 17);
+
+          // Determine if we split into 2 internal sub-columns inside this subject frame
+          const splitThreshold = layoutMode === 'double' ? 10 : 25;
+          const subCols = sec.questionCount > splitThreshold ? 2 : 1;
+          const rowsInSubCol = Math.ceil(sec.questionCount / subCols);
+
+          const contentTop = boxY + headerH + 10;
+          const contentBottom = boxY + cardH - 8;
+          const usableRowH = Math.max(12, contentBottom - contentTop);
+          const rowStep = Math.min(layoutMode === 'double' ? 24 : 26, usableRowH / Math.max(rowsInSubCol, 1));
+          const subColW = (cardW - 16) / subCols;
+          const bubbleR = Math.min(8.5, Math.max(5.5, rowStep * 0.36));
+          const bubbleGap = optionCount === 5 ? Math.min(20, (subColW - 38) / 5) : Math.min(24, (subColW - 38) / 4);
+
+          if (subCols === 2) {
+            ctx.save();
+            ctx.setLineDash([4, 4]);
+            ctx.strokeStyle = '#CBD5E1';
+            ctx.lineWidth = 1;
+            ctx.beginPath();
+            ctx.moveTo(boxX + cardW / 2, boxY + headerH + 4);
+            ctx.lineTo(boxX + cardW / 2, boxY + cardH - 4);
+            ctx.stroke();
+            ctx.restore();
+          }
+
+          for (let q = 1; q <= sec.questionCount; q++) {
+            const scIdx = q <= rowsInSubCol ? 0 : 1;
+            const localR = scIdx === 0 ? q - 1 : q - 1 - rowsInSubCol;
+            const qCenterY = contentTop + localR * rowStep + rowStep * 0.45;
+            const subStartX = boxX + 8 + scIdx * subColW;
+
+            // Subtle guide line every 5 questions for student ease
+            if ((localR + 1) % 5 === 0 && localR + 1 < rowsInSubCol) {
+              ctx.beginPath();
+              ctx.moveTo(subStartX + 4, qCenterY + rowStep * 0.5);
+              ctx.lineTo(subStartX + subColW - 6, qCenterY + rowStep * 0.5);
+              ctx.strokeStyle = '#E2E8F0';
+              ctx.lineWidth = 1;
+              ctx.stroke();
+            }
+
             ctx.font = 'bold 10px monospace';
-            ctx.fillStyle = '#1E293B';
+            ctx.fillStyle = '#0F172A';
             ctx.textAlign = 'right';
-            ctx.fillText(`${q}.`, colX + 20, qY + 4);
+            ctx.fillText(`${q}.`, subStartX + 24, qCenterY + 3.5);
 
             options.forEach((opt, oIdx) => {
-              const bx = colX + 35 + oIdx * 22;
-              const by = qY;
-              ctx.strokeStyle = '#64748B';
-              ctx.lineWidth = 1;
+              const bx = subStartX + 36 + oIdx * bubbleGap;
+              const by = qCenterY;
+              ctx.strokeStyle = '#1E293B';
+              ctx.lineWidth = 1.4;
               ctx.beginPath();
-              ctx.arc(bx, by, 7.5, 0, Math.PI * 2);
+              ctx.arc(bx, by, bubbleR, 0, Math.PI * 2);
               ctx.stroke();
 
-              ctx.font = '9px sans-serif';
+              ctx.fillStyle = '#1E293B';
+              ctx.font = `bold ${Math.max(8, Math.round(bubbleR * 1.05))}px sans-serif`;
               ctx.textAlign = 'center';
               ctx.fillText(opt, bx, by + 3);
             });
           }
         });
+
+        // Footer inside sheet
+        ctx.fillStyle = '#64748B';
+        ctx.font = '10px monospace';
+        ctx.textAlign = 'left';
+        ctx.fillText('testimgeldi Multi-OMR Engine', paddingX + 24, formY + formHeight - 12);
+        ctx.textAlign = 'right';
+        ctx.fillText('www.testimgeldi.com', paddingX + formWidth - 24, formY + formHeight - 12);
       }
 
       const link = document.createElement('a');
@@ -360,76 +539,227 @@ export const BubbleSheetGenerator: React.FC = () => {
 
   const totalQuestions = sections.reduce((sum, s) => sum + s.questionCount, 0);
 
-  // Render an individual optical form
+  // Render an individual optical form (identical on screen preview and in print/PDF)
   const renderSingleSheet = (formIdx: number) => {
+    const isDouble = layoutMode === 'double';
+    const gridCols = Math.min(Math.max(sections.length, 1), 3);
+    const splitThreshold = isDouble ? 10 : 25;
+    const isUltraDense = isDouble && gridCols >= 3 && optionCount === 5;
+
     return (
       <div
         key={formIdx}
-        className="bg-white border-2 border-slate-900 p-5 rounded-none relative text-slate-900 select-none print-break-inside-avoid"
-        style={{ minHeight: layoutMode === 'double' ? '138mm' : '265mm' }}
+        className="bg-white rounded-none relative text-slate-900 select-none print-break-inside-avoid"
+        style={{
+          border: '2px solid #0f172a',
+          padding: isDouble ? '10px 14px' : '16px 20px',
+          minHeight: isDouble ? '126mm' : '268mm',
+          backgroundColor: '#ffffff',
+          color: '#0f172a',
+        }}
       >
-        {/* Corner fiducial markers for OMR readers */}
-        <div className="absolute top-2 left-2 w-4 h-4 bg-slate-950" />
-        <div className="absolute top-2 right-2 w-4 h-4 bg-slate-950" />
-        <div className="absolute bottom-2 left-2 w-4 h-4 bg-slate-950" />
-        <div className="absolute bottom-2 right-2 w-4 h-4 bg-slate-950" />
+        {/* Corner fiducial markers for OMR readers (SVG ensures they always print even without background graphics) */}
+        {[
+          { top: '6px', left: '6px' },
+          { top: '6px', right: '6px' },
+          { bottom: '6px', left: '6px' },
+          { bottom: '6px', right: '6px' },
+        ].map((pos, idx) => (
+          <div
+            key={idx}
+            style={{
+              position: 'absolute',
+              ...pos,
+              width: isDouble ? '12px' : '16px',
+              height: isDouble ? '12px' : '16px',
+              border: `${isDouble ? 6 : 8}px solid #020617`,
+              backgroundColor: '#020617',
+            }}
+          />
+        ))}
 
         {/* Header */}
-        <div className="text-center pb-2.5 border-b-2 border-slate-900 mb-3">
-          <div className="flex items-center justify-between px-6">
-            <span className="text-[10px] font-mono tracking-widest text-slate-500 font-bold uppercase">
+        <div
+          style={{
+            textAlign: 'center',
+            paddingBottom: isDouble ? '6px' : '10px',
+            borderBottom: '2px solid #0f172a',
+            marginBottom: isDouble ? '8px' : '12px',
+          }}
+        >
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              padding: '0 20px',
+            }}
+          >
+            <span
+              style={{
+                fontSize: '9px',
+                fontFamily: 'monospace',
+                letterSpacing: '0.08em',
+                color: '#475569',
+                fontWeight: 700,
+                textTransform: 'uppercase',
+              }}
+            >
               TC-OMR-MULTI
             </span>
-            <div className="text-center">
-              <h2 className="text-sm font-extrabold uppercase tracking-tight text-slate-900">
+            <div style={{ textAlign: 'center' }}>
+              <h2
+                style={{
+                  margin: 0,
+                  fontSize: isDouble ? '12px' : '14px',
+                  fontWeight: 800,
+                  textTransform: 'uppercase',
+                  letterSpacing: '-0.01em',
+                  color: '#0f172a',
+                }}
+              >
                 {examTitle}
               </h2>
-              <span className="text-[11px] font-semibold text-slate-600 block">
+              <span
+                style={{
+                  display: 'block',
+                  fontSize: isDouble ? '10px' : '11px',
+                  fontWeight: 600,
+                  color: '#475569',
+                }}
+              >
                 {schoolName} · Toplam {totalQuestions} Soru
               </span>
             </div>
-            <span className="text-[10px] font-mono text-slate-500 font-bold">A4 BASKI</span>
+            <span
+              style={{
+                fontSize: '9px',
+                fontFamily: 'monospace',
+                color: '#475569',
+                fontWeight: 700,
+              }}
+            >
+              A4 BASKI
+            </span>
           </div>
         </div>
 
         {/* Top Info Grid: Student Name & Student ID Bubble Matrix & Booklet */}
-        <div className="grid grid-cols-12 gap-4 pb-3 border-b border-slate-300 mb-3 text-xs">
-          {/* Left: Written Student info */}
-          <div className="col-span-6 space-y-2">
+        <div
+          style={{
+            display: 'grid',
+            gridTemplateColumns: showIdGrid ? '1.15fr 0.85fr' : '1fr',
+            gap: isDouble ? '10px' : '16px',
+            paddingBottom: isDouble ? '6px' : '10px',
+            borderBottom: '1px solid #cbd5e1',
+            marginBottom: isDouble ? '8px' : '12px',
+            fontSize: '11px',
+          }}
+        >
+          {/* Left: Written Student info & Booklet */}
+          <div style={{ display: 'flex', flexDirection: 'column', gap: isDouble ? '5px' : '8px' }}>
             <div>
-              <span className="text-[10px] uppercase font-bold text-slate-700 block mb-0.5">
+              <span
+                style={{
+                  display: 'block',
+                  fontSize: '9.5px',
+                  textTransform: 'uppercase',
+                  fontWeight: 700,
+                  color: '#334155',
+                  marginBottom: '2px',
+                }}
+              >
                 Öğrenci Adı Soyadı:
               </span>
-              <div className="h-6 border border-slate-400 bg-slate-50/40 rounded-none px-2 flex items-center font-medium text-slate-800 text-xs">
+              <div
+                style={{
+                  height: isDouble ? '20px' : '24px',
+                  border: '1px solid #94a3b8',
+                  backgroundColor: '#f8fafc',
+                }}
+              >
                 &nbsp;
               </div>
             </div>
 
-            <div className="grid grid-cols-2 gap-2">
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' }}>
               <div>
-                <span className="text-[10px] uppercase font-bold text-slate-700 block mb-0.5">
+                <span
+                  style={{
+                    display: 'block',
+                    fontSize: '9.5px',
+                    textTransform: 'uppercase',
+                    fontWeight: 700,
+                    color: '#334155',
+                    marginBottom: '2px',
+                  }}
+                >
                   Sınıf / Şube:
                 </span>
-                <div className="h-5 border border-slate-400 bg-slate-50/40 rounded-none"></div>
+                <div
+                  style={{
+                    height: isDouble ? '18px' : '22px',
+                    border: '1px solid #94a3b8',
+                    backgroundColor: '#f8fafc',
+                  }}
+                />
               </div>
               <div>
-                <span className="text-[10px] uppercase font-bold text-slate-700 block mb-0.5">
+                <span
+                  style={{
+                    display: 'block',
+                    fontSize: '9.5px',
+                    textTransform: 'uppercase',
+                    fontWeight: 700,
+                    color: '#334155',
+                    marginBottom: '2px',
+                  }}
+                >
                   Tarih:
                 </span>
-                <div className="h-5 border border-slate-400 bg-slate-50/40 rounded-none"></div>
+                <div
+                  style={{
+                    height: isDouble ? '18px' : '22px',
+                    border: '1px solid #94a3b8',
+                    backgroundColor: '#f8fafc',
+                  }}
+                />
               </div>
             </div>
 
             {/* Booklet Selection */}
-            <div className="pt-0.5">
-              <span className="text-[10px] uppercase font-bold text-slate-800 block mb-1">
+            <div style={{ paddingTop: '2px' }}>
+              <span
+                style={{
+                  display: 'block',
+                  fontSize: '9.5px',
+                  textTransform: 'uppercase',
+                  fontWeight: 700,
+                  color: '#1e293b',
+                  marginBottom: '3px',
+                }}
+              >
                 Kitapçık Türü
               </span>
-              <div className="flex items-center gap-3">
+              <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
                 {booklets.map((b) => (
-                  <div key={b} className="flex flex-col items-center">
-                    <span className="text-[10px] font-bold text-slate-700 mb-0.5">{b}</span>
-                    <div className="w-5 h-5 rounded-full border-2 border-slate-900 flex items-center justify-center font-bold text-[9px] text-slate-600">
+                  <div key={b} style={{ display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
+                    <span style={{ fontSize: '9px', fontWeight: 700, color: '#334155', marginBottom: '1px' }}>{b}</span>
+                    <div
+                      style={{
+                        width: isDouble ? '17px' : '20px',
+                        height: isDouble ? '17px' : '20px',
+                        borderRadius: '9999px',
+                        border: '1.5px solid #0f172a',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        fontWeight: 700,
+                        fontSize: '8.5px',
+                        color: '#334155',
+                        backgroundColor: '#ffffff',
+                      }}
+                    >
                       {b}
                     </div>
                   </div>
@@ -440,26 +770,55 @@ export const BubbleSheetGenerator: React.FC = () => {
 
           {/* Right: Student ID Coding Grid */}
           {showIdGrid && (
-            <div className="col-span-6 border-l border-slate-300 pl-4">
-              <div className="text-[10px] font-bold uppercase text-slate-800 mb-1 flex items-center justify-between">
+            <div style={{ borderLeft: '1px solid #cbd5e1', paddingLeft: isDouble ? '10px' : '14px' }}>
+              <div
+                style={{
+                  fontSize: '9.5px',
+                  fontWeight: 700,
+                  textTransform: 'uppercase',
+                  color: '#1e293b',
+                  marginBottom: '3px',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                }}
+              >
                 <span>Öğrenci Numarası</span>
-                <span className="text-[9px] font-normal text-slate-500">(Kodlayınız)</span>
+                <span style={{ fontSize: '8.5px', fontWeight: 400, color: '#64748b' }}>(Kodlayınız)</span>
               </div>
-              <div className="flex gap-1.5 mb-1">
+              <div style={{ display: 'flex', gap: '5px', marginBottom: '3px' }}>
                 {Array.from({ length: idColumns }).map((_, cIdx) => (
                   <div
                     key={cIdx}
-                    className="w-5 h-5 border border-slate-600 bg-slate-100 flex items-center justify-center text-xs font-mono font-bold"
-                  ></div>
+                    style={{
+                      width: isDouble ? '18px' : '20px',
+                      height: isDouble ? '15px' : '18px',
+                      border: '1px solid #475569',
+                      backgroundColor: '#f1f5f9',
+                    }}
+                  />
                 ))}
               </div>
-              <div className="space-y-0.5">
+              <div style={{ display: 'flex', flexDirection: 'column', gap: isDouble ? '1.5px' : '2px' }}>
                 {idDigits.map((digit) => (
-                  <div key={digit} className="flex gap-1.5 items-center">
+                  <div key={digit} style={{ display: 'flex', gap: '5px', alignItems: 'center' }}>
                     {Array.from({ length: idColumns }).map((_, cIdx) => (
                       <div
                         key={cIdx}
-                        className="w-5 h-3.5 rounded-full border border-slate-700 flex items-center justify-center text-[8px] font-mono font-medium text-slate-600"
+                        style={{
+                          width: isDouble ? '18px' : '20px',
+                          height: isDouble ? '11.5px' : '14px',
+                          borderRadius: '9999px',
+                          border: '1px solid #334155',
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          fontSize: isDouble ? '7.5px' : '8px',
+                          fontFamily: 'monospace',
+                          fontWeight: 600,
+                          color: '#334155',
+                          backgroundColor: '#ffffff',
+                        }}
                       >
                         {digit}
                       </div>
@@ -471,56 +830,168 @@ export const BubbleSheetGenerator: React.FC = () => {
           )}
         </div>
 
-        {/* MULTI-SUBJECT SECTIONS GRID */}
-        <div>
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 text-xs">
-            {sections.map((sec, secIdx) => {
-              return (
-                <div
-                  key={sec.id}
-                  className="border border-slate-800 p-2.5 bg-slate-50/20"
-                >
-                  <div className="bg-slate-900 text-white px-2 py-1 text-center font-bold uppercase text-[10px] tracking-wide mb-2 flex items-center justify-between">
-                    <span>{sec.name}</span>
-                    <span className="font-mono text-[9px] font-normal">{sec.questionCount} Soru</span>
-                  </div>
+        {/* MULTI-SUBJECT SECTIONS GRID (Side-by-Side on BOTH Screen & Print, each framed clearly) */}
+        <div
+          style={{
+            display: 'grid',
+            gridTemplateColumns: `repeat(${gridCols}, minmax(0, 1fr))`,
+            gap: isDouble ? '8px' : '12px',
+            alignItems: 'start',
+          }}
+        >
+          {sections.map((sec) => {
+            const subCols = sec.questionCount > splitThreshold ? 2 : 1;
+            const rowsPerSubCol = Math.ceil(sec.questionCount / subCols);
 
-                  <div className="space-y-1">
-                    {Array.from({ length: sec.questionCount }).map((_, rIdx) => {
-                      const qNum = rIdx + 1;
-                      return (
-                        <div key={qNum} className="flex items-center gap-1.5 py-0.5">
-                          <span className="w-5 text-right font-mono font-bold text-slate-800 text-[10px] tabular-nums">
-                            {qNum}.
-                          </span>
-                          <div className="flex items-center gap-1">
-                            {options.map((opt) => (
-                              <div
-                                key={opt}
-                                className="w-4 h-4 rounded-full border border-slate-800 flex items-center justify-center text-[9px] font-bold text-slate-800 bg-white"
-                              >
-                                {opt}
-                              </div>
-                            ))}
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
+            return (
+              <div
+                key={sec.id}
+                className="print-break-inside-avoid"
+                style={{
+                  border: '1.75px solid #0f172a',
+                  backgroundColor: '#ffffff',
+                  padding: isDouble ? '5px 7px' : '8px 10px',
+                }}
+              >
+                {/* Branch Header */}
+                <div
+                  style={{
+                    backgroundColor: '#0f172a',
+                    color: '#ffffff',
+                    padding: isDouble ? '3px 6px' : '4px 8px',
+                    fontWeight: 700,
+                    textTransform: 'uppercase',
+                    fontSize: isDouble ? '9.5px' : '10.5px',
+                    letterSpacing: '0.03em',
+                    marginBottom: isDouble ? '4px' : '7px',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    borderBottom: '1px solid #0f172a',
+                  }}
+                >
+                  <span>{sec.name}</span>
+                  <span style={{ fontFamily: 'monospace', fontSize: isDouble ? '8.5px' : '9.5px', fontWeight: 500 }}>
+                    {sec.questionCount} Soru
+                  </span>
                 </div>
-              );
-            })}
-          </div>
+
+                {/* Question Bubble Columns inside the framed branch box */}
+                <div
+                  style={{
+                    display: 'grid',
+                    gridTemplateColumns: subCols === 2 ? '1fr 1fr' : '1fr',
+                    gap: subCols === 2 ? (isDouble ? '6px' : '10px') : '0px',
+                  }}
+                >
+                  {Array.from({ length: subCols }).map((_, subColIdx) => {
+                    const startQ = subColIdx * rowsPerSubCol + 1;
+                    const endQ = Math.min(sec.questionCount, (subColIdx + 1) * rowsPerSubCol);
+                    const countInSub = Math.max(0, endQ - startQ + 1);
+
+                    return (
+                      <div
+                        key={subColIdx}
+                        style={{
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: isDouble ? '2px' : '3px',
+                          borderLeft: subColIdx === 1 ? '1px dashed #cbd5e1' : 'none',
+                          paddingLeft: subColIdx === 1 ? (isDouble ? '6px' : '10px') : '0px',
+                        }}
+                      >
+                        {Array.from({ length: countInSub }).map((__, rIdx) => {
+                          const qNum = startQ + rIdx;
+                          const isGroupEnd = (rIdx + 1) % 5 === 0 && rIdx + 1 < countInSub;
+                          return (
+                            <div
+                              key={qNum}
+                              style={{
+                                display: 'flex',
+                                alignItems: 'center',
+                                gap: isDouble ? '4px' : '6px',
+                                paddingTop: '1px',
+                                paddingBottom: isGroupEnd ? (isDouble ? '3px' : '4px') : '1px',
+                                borderBottom: isGroupEnd ? '1px solid #e2e8f0' : 'none',
+                              }}
+                            >
+                              <span
+                                style={{
+                                  width: isUltraDense ? '16px' : isDouble ? '18px' : '22px',
+                                  textAlign: 'right',
+                                  fontFamily: 'monospace',
+                                  fontWeight: 700,
+                                  color: '#0f172a',
+                                  fontSize: isUltraDense ? '8px' : isDouble ? '9px' : '10px',
+                                  fontVariantNumeric: 'tabular-nums',
+                                  flexShrink: 0,
+                                }}
+                              >
+                                {qNum}.
+                              </span>
+                              <div style={{ display: 'flex', alignItems: 'center', gap: isUltraDense ? '1.5px' : isDouble ? '3px' : '4px' }}>
+                                {options.map((opt) => (
+                                  <div
+                                    key={opt}
+                                    style={{
+                                      width: isUltraDense ? '12.5px' : isDouble ? '14px' : '16px',
+                                      height: isUltraDense ? '12.5px' : isDouble ? '14px' : '16px',
+                                      borderRadius: '9999px',
+                                      border: '1.25px solid #1e293b',
+                                      display: 'flex',
+                                      alignItems: 'center',
+                                      justifyContent: 'center',
+                                      fontSize: isUltraDense ? '7.5px' : isDouble ? '8px' : '9px',
+                                      fontWeight: 700,
+                                      color: '#1e293b',
+                                      backgroundColor: '#ffffff',
+                                      lineHeight: 1,
+                                    }}
+                                  >
+                                    {opt}
+                                  </div>
+                                ))}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            );
+          })}
         </div>
 
         {/* Optical Footer instruction */}
-        <div className="mt-4 pt-2 border-t border-slate-300 flex items-center justify-between text-[9px] text-slate-500 font-mono">
+        <div
+          style={{
+            marginTop: isDouble ? '7px' : '14px',
+            paddingTop: isDouble ? '4px' : '6px',
+            borderTop: '1px solid #cbd5e1',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            fontSize: '8.5px',
+            color: '#64748b',
+            fontFamily: 'monospace',
+          }}
+        >
           <span>testimgeldi Multi-OMR Engine © 2026</span>
-          <div className="flex items-center gap-2">
+          <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
             <span>Doğru:</span>
-            <div className="w-3 h-3 rounded-full bg-slate-900 border border-slate-900" />
+            <div
+              style={{
+                width: '10px',
+                height: '10px',
+                borderRadius: '9999px',
+                backgroundColor: '#0f172a',
+                border: '5px solid #0f172a',
+              }}
+            />
             <span>Hatalı:</span>
-            <span className="line-through">✕</span>
+            <span style={{ textDecoration: 'line-through' }}>✕</span>
           </div>
           <span>www.testimgeldi.com</span>
         </div>
@@ -539,7 +1010,7 @@ export const BubbleSheetGenerator: React.FC = () => {
               <span>Çoklu Ders Optik Form Şablonu Oluşturucu &amp; Yazdır</span>
             </h1>
             <p className="text-xs text-slate-500 mt-1">
-              Tek bir optik kağıda birden fazla ders (Matematik, Fizik, Türkçe vb.) ekleyerek A4 baskıya uygun çıktı alın.
+              Tek bir optik kağıda birden fazla ders (Matematik, Fizik, Türkçe vb.) ekleyerek çerçeveli A4 baskıya uygun çıktı alın.
             </p>
           </div>
 
@@ -655,6 +1126,43 @@ export const BubbleSheetGenerator: React.FC = () => {
               </button>
             </div>
           </div>
+        </div>
+
+        {/* Option count & Student ID grid quick controls */}
+        <div className="flex flex-wrap items-center gap-4 text-xs pt-1">
+          <div className="flex items-center gap-2">
+            <span className="font-semibold text-slate-700">Şık Sayısı:</span>
+            <div className="flex rounded-lg border border-slate-300 p-0.5 bg-slate-50">
+              <button
+                type="button"
+                onClick={() => setOptionCount(4)}
+                className={`px-2.5 py-1 text-xs font-semibold rounded cursor-pointer ${
+                  optionCount === 4 ? 'bg-white text-indigo-700 shadow-xs' : 'text-slate-600'
+                }`}
+              >
+                4 Şık (A-D)
+              </button>
+              <button
+                type="button"
+                onClick={() => setOptionCount(5)}
+                className={`px-2.5 py-1 text-xs font-semibold rounded cursor-pointer ${
+                  optionCount === 5 ? 'bg-white text-indigo-700 shadow-xs' : 'text-slate-600'
+                }`}
+              >
+                5 Şık (A-E)
+              </button>
+            </div>
+          </div>
+
+          <label className="flex items-center gap-2 cursor-pointer select-none font-medium text-slate-700">
+            <input
+              type="checkbox"
+              checked={showIdGrid}
+              onChange={(e) => setShowIdGrid(e.target.checked)}
+              className="rounded border-slate-300 text-indigo-600"
+            />
+            <span>Öğrenci Numarası Kodlama Alanı Göster</span>
+          </label>
         </div>
 
         {/* Subject Sections Manager */}
@@ -785,11 +1293,11 @@ export const BubbleSheetGenerator: React.FC = () => {
                   }
             }
           >
-            <div id="printable-optical-sheets" className="bg-white shadow-xl p-8 space-y-8" style={{ width: '210mm' }}>
+            <div id="printable-optical-sheets" className="bg-white shadow-xl p-6" style={{ width: '210mm' }}>
               {layoutMode === 'double' ? (
-                <div className="space-y-6">
+                <div className="omr-double-stack flex flex-col gap-4">
                   {renderSingleSheet(1)}
-                  <div className="border-t-2 border-dashed border-slate-400 my-4 text-center text-[10px] text-slate-400 font-mono no-print">
+                  <div className="omr-cut-divider border-t border-dashed border-slate-400 pt-1 text-center text-[9px] text-slate-500 font-mono">
                     ✂️ Buradan Kesiniz (2. Öğrenci Formu)
                   </div>
                   {renderSingleSheet(2)}
